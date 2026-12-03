@@ -20,7 +20,10 @@ const state = {
   lastError: null,
   calls: 0,
   failures: 0,
-  refusals: 0
+  refusals: 0,
+  // the Agent Fleet page tells a current failure from an old one (fleet.js)
+  lastOkAt: null,
+  lastErrorAt: null
 };
 
 function init() {
@@ -72,6 +75,7 @@ async function generateJSON(options) {
 
     if (response.stop_reason === 'refusal') {
       state.refusals++;
+      state.lastErrorAt = Date.now();
       state.lastError = 'refusal: ' + ((response.stop_details && response.stop_details.category) || 'unknown');
       console.warn('[claude] ' + state.lastError);
       return null;
@@ -80,13 +84,17 @@ async function generateJSON(options) {
     const textBlock = response.content.find(b => b.type === 'text');
     if (!textBlock) {
       state.failures++;
+      state.lastErrorAt = Date.now();
       state.lastError = 'no text block in response';
       return null;
     }
 
-    return JSON.parse(textBlock.text);
+    const parsed = JSON.parse(textBlock.text);
+    state.lastOkAt = Date.now();
+    return parsed;
   } catch (err) {
     state.failures++;
+    state.lastErrorAt = Date.now();
     state.lastError = err.message;
     console.warn('[claude] request failed: ' + err.message);
     return null;
@@ -101,7 +109,9 @@ function status() {
     calls: state.calls,
     failures: state.failures,
     refusals: state.refusals,
-    lastError: state.lastError
+    lastError: state.lastError,
+    lastOkAt: state.lastOkAt,
+    lastErrorAt: state.lastErrorAt
   };
 }
 

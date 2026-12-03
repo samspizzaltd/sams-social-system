@@ -460,3 +460,40 @@ code { background: #f3efed; border-radius: 4px; padding: 1px 5px; font-size: 12p
 .cp-ready-where { font-size: 12px; color: var(--cp-muted); margin: 8px 0 0; line-height: 1.45; }
 .cp-money-alert { border-color: var(--cp-orange); background: #fff8f4; }
 .cp-money-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+
+/* ---------- Agent Fleet status lights (Agents -> Agent Fleet) ---------- */
+.cp-dot {
+  display: inline-block; width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0;
+  background: #cfc8c3; box-shadow: 0 0 0 3px rgba(39, 34, 32, 0.05);
+}
+.cp-dot.green { background: #22a35a; }
+.cp-dot.amber { background: #e5a000; }
+.cp-dot.red { background: #d93636; }
+.cp-dot.grey { background: #cfc8c3; }
+.cp-dot.big { width: 22px; height: 22px; }
+.cp-fleet-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 16px; }
+.cp-fleet-head-text { flex: 1; min-width: 200px; }
+.cp-fleet-head h3 { margin: 0 0 4px; }
+.cp-fleet-sub { color: var(--cp-muted); font-size: 12.5px; line-height: 1.5; }
+.cp-fleet-attn { border-color: #f0c9b6; background: #fffaf7; margin-bottom: 16px; }
+.cp-fleet-attn h3 { margin: 0 0 4px; }
+.cp-fleet-note { background: var(--cp-warn-bg); color: var(--cp-warn); font-size: 13px; margin-bottom: 16px; }
+.cp-fleet-grid {
+  display: grid; gap: 16px; align-items: start;
+  grid-template-columns: repeat(auto-fill, minmax(min(380px, 100%), 1fr));
+}
+.cp-fleet-phase { min-width: 0; }
+.cp-fleet-phase h3 { display: flex; align-items: center; gap: 10px; margin: 0 0 6px; font-size: 15px; }
+.cp-fleet-phase-name { flex: 1; min-width: 0; }
+.cp-fleet-agent {
+  display: flex; gap: 10px; align-items: flex-start;
+  padding: 10px 0; border-top: 1px solid var(--cp-border);
+}
+.cp-fleet-agent > .cp-dot { margin-top: 3px; }
+.cp-fleet-agent > .cp-btn { flex-shrink: 0; }
+.cp-fleet-body { flex: 1; min-width: 0; }
+.cp-fleet-name { font-weight: 600; font-size: 13.5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cp-fleet-does { color: var(--cp-muted); font-size: 12px; margin-top: 1px; line-height: 1.4; }
+.cp-fleet-status { font-size: 13px; margin-top: 4px; line-height: 1.45; overflow-wrap: anywhere; }
+.cp-fleet-detail { color: var(--cp-muted); font-size: 12px; margin-top: 2px; line-height: 1.45; overflow-wrap: anywhere; }
+.cp-fleet-action { font-size: 12.5px; font-weight: 600; color: var(--cp-orange-dark); margin-top: 5px; }

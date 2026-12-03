@@ -1,5 +1,11 @@
 # Sam's Autonomous Social Media System - Agent Documentation
 
+> **What actually runs, live:** the panel's **Agents → Agent Fleet** page (2026-12-03) shows every
+> working part of the system with a status light - green working, amber needs a look, red stopped
+> (posts affected), grey off or idle - grouped by phase, refreshed every 30 s. It reads real state
+> only (`GET /api/fleet`, `backend/src/services/fleet.js`; plain checks, no AI). Much of the rest of
+> this document describes the original design; where the two differ, the Fleet page is right.
+
 ## System Overview
 
 The system is built on a **7-phase agent architecture** where each phase introduces new autonomous capabilities. Agents work in a coordinated pipeline, with data flowing from Research → Production → Publishing → Analytics → Learning → Monetization.

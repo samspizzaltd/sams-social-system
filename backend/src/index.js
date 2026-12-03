@@ -23,6 +23,7 @@ const metricsRoutes = require('./routes/metrics');
 const metrics = require('./services/metrics');
 const studioRoutes = require('./routes/studio');
 const mediaNamingRoutes = require('./routes/mediaNaming');
+const fleetRoutes = require('./routes/fleet');
 const mediaNamer = require('./services/mediaNamer');
 const trendSounds = require('./services/trendSounds');
 const brandConfig = require('./services/brandConfig');
@@ -70,6 +71,7 @@ app.use('/api', autopilotRoutes);
 app.use('/api', metricsRoutes); // real platform numbers (read-only)
 app.use('/api', studioRoutes); // Content Studio: Trending Sounds + Recommendations
 app.use('/api', mediaNamingRoutes); // Library: Analyze & name
+app.use('/api', fleetRoutes); // Agent Fleet: a status light for every part (read-only)
 
 // Full system diagnostics (JWT-protected; public /health is deliberately slim)
 app.get('/api/system', (req, res) => {

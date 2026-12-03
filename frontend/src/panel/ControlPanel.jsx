@@ -107,7 +107,7 @@ function ControlPanel({ user, onLogout }) {
       case 'money/ledger': return <MonetizationSection view="ledger" key="ledger" />;
       case 'money/record': return <MonetizationSection view="record" key="record" />;
       case 'money/opportunities': return <MonetizationSection view="opportunities" key="opps" />;
-      case 'agents/fleet': return <AgentsSection />;
+      case 'agents/fleet': return <AgentsSection goTo={select} />;
       case 'settings/system': return <SettingsSection view="system" key="system" />;
       case 'settings/brand': return <SettingsSection view="brand" key="brand" />;
       case 'settings/connections': return <SettingsSection view="connections" key="conn" />;

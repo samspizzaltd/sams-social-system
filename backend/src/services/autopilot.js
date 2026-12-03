@@ -63,7 +63,10 @@ const state = {
   lastLoopAt: null,
   workerSeenAt: null,
   activity: null,
-  lastError: null
+  lastError: null,
+  // the Agent Fleet page tells a current failure from an old one (fleet.js)
+  lastOkAt: null,
+  lastErrorAt: null
 };
 
 function note(msg) {
@@ -1313,12 +1316,28 @@ async function tick() {
     await queueNewVideos();
     await writeNext();
     await montage.planNext({ preparingCount });
+    state.lastOkAt = Date.now();
   } catch (err) {
     state.lastError = err.message;
+    state.lastErrorAt = Date.now();
     console.warn('[autopilot] tick failed: ' + err.message);
   } finally {
     state.loopBusy = false;
   }
+}
+
+// For the Agent Fleet page (fleet.js): is the loop going, and did its last
+// round work? lastLoopAt is when the latest round STARTED.
+function health() {
+  return {
+    lastLoopAt: state.lastLoopAt,
+    busy: state.loopBusy,
+    lastOkAt: state.lastOkAt,
+    lastErrorAt: state.lastErrorAt,
+    lastError: state.lastError,
+    workerSeenAt: state.workerSeenAt,
+    activity: state.activity
+  };
 }
 
 function start() {
@@ -1448,7 +1467,7 @@ async function listPreps() {
 module.exports = {
   isOn, setOn, workerSeen, nextFreeSlot, parseSlots,
   saveAnalysis, onJobStatus, prepareAgain, usePair, moveDaypart, skip, forgetFrames,
-  start, status, listPreps, handStaged, PREP_DIR,
+  start, status, health, listPreps, handStaged, PREP_DIR,
   tick, // exported for the test harness
   fitToSchedule, // test harness
   _preparingCount: preparingCount, // test harness

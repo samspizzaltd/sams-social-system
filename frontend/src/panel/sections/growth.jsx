@@ -864,40 +864,159 @@ export function MonetizationSection({ view }) {
 
 // ---------- Agents ----------
 
-export function AgentsSection() {
-  const [agents, setAgents] = useState(null);
-  const [error, setError] = useState(null);
+// Agent Fleet (owner 2026-12-03): a live light for every working part of the
+// system, grouped by phase - GET /api/fleet (backend services/fleet.js).
+// Plain checks on the real system; this page only reads. Refreshes every 30 s
+// while it is open and the tab is visible.
+const LIGHT_WORD = { red: 'Stopped', amber: 'Look soon', green: 'Working', grey: 'Off or idle' };
+const LIGHT_PILL = { red: 'err', amber: 'warn', green: 'ok', grey: 'mute' };
+const LIGHT_ORDER = { red: 0, amber: 1, green: 2, grey: 3 };
+const OLD_PHASE_LABELS = {
+  'phase2-intelligence': 'Phase 2 — Intelligence',
+  'phase3-production': 'Phase 3 — Production',
+  'phase4-distribution': 'Phase 4 — Distribution',
+  'phase5-analytics': 'Phase 5 — Analytics',
+  'phase6-optimization': 'Phase 6 — Optimization',
+  'phase7-monetization': 'Phase 7 — Monetization'
+};
 
-  useEffect(() => {
-    api.get('/api/agents')
-      .then((r) => setAgents(r.data.agents))
-      .catch((e) => setError(e.response?.data?.error || e.message));
+// A link inside a status line ("Last post: … - https://…") becomes a short "open".
+function WithLinks({ text }) {
+  return String(text || '').split(/(https?:\/\/\S+)/g).map((part, i) => (/^https?:\/\//.test(part)
+    ? <a key={i} href={part} target="_blank" rel="noopener noreferrer">open</a>
+    : <React.Fragment key={i}>{part}</React.Fragment>));
+}
+
+function FleetAgent({ a, sub, onOpen }) {
+  return (
+    <div className="cp-fleet-agent">
+      <span className={`cp-dot ${a.light}`} title={LIGHT_WORD[a.light]} />
+      <div className="cp-fleet-body">
+        <div className="cp-fleet-name">
+          {a.name}
+          {a.waiting && a.waiting.n ? <span className="cp-pill warn" title={a.waiting.label}>{a.waiting.n}</span> : null}
+        </div>
+        {(sub || a.does) && <div className="cp-fleet-does">{sub || a.does}</div>}
+        <div className="cp-fleet-status"><WithLinks text={a.status} /></div>
+        {!sub && (a.details || []).map((d, i) => <div key={i} className="cp-fleet-detail"><WithLinks text={d} /></div>)}
+        {!sub && a.waiting && a.waiting.label && !String(a.status || '').includes(a.waiting.label) &&
+          <div className="cp-fleet-detail">{a.waiting.label}</div>}
+        {a.action && <div className="cp-fleet-action">→ {a.action}</div>}
+      </div>
+      {a.link && onOpen && <button className="cp-btn small ghost" onClick={() => onOpen(a.link)}>Open</button>}
+    </div>
+  );
+}
+
+export function AgentsSection({ goTo }) {
+  const [rep, setRep] = useState(null);
+  const [legacy, setLegacy] = useState(null); // the old list, while the server has no /api/fleet yet
+  const [error, setError] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [checkedAt, setCheckedAt] = useState(null);
+
+  const load = useCallback(async (fresh) => {
+    if (fresh) setRefreshing(true);
+    try {
+      const r = await api.get('/api/fleet' + (fresh ? '?fresh=1' : ''));
+      setRep(r.data);
+      setLegacy(null);
+      setError(null);
+      setCheckedAt(new Date());
+    } catch (e) {
+      if (e.response && e.response.status === 404) {
+        try {
+          const old = await api.get('/api/agents');
+          setLegacy(old.data.agents || {});
+          setError(null);
+        } catch (e2) {
+          setError(e2.response?.data?.error || e2.message);
+        }
+      } else {
+        setError(e.response?.data?.error || e.message);
+      }
+    } finally {
+      if (fresh) setRefreshing(false);
+    }
   }, []);
 
-  if (error) return <ErrorBox error={error} />;
-  if (!agents) return <Loading />;
+  useEffect(() => {
+    load(false);
+    const t = setInterval(() => { if (!document.hidden) load(false); }, 30000);
+    return () => clearInterval(t);
+  }, [load]);
 
-  const PHASE_LABELS = {
-    'phase2-intelligence': 'Phase 2 — Intelligence',
-    'phase3-production': 'Phase 3 — Production',
-    'phase4-distribution': 'Phase 4 — Distribution',
-    'phase5-analytics': 'Phase 5 — Analytics',
-    'phase6-optimization': 'Phase 6 — Optimization',
-    'phase7-monetization': 'Phase 7 — Monetization'
-  };
+  const open = goTo ? (link) => { const [cat, sub] = String(link).split('/'); goTo(cat, sub); } : null;
+
+  if (legacy) {
+    return (
+      <div>
+        <div className="cp-card cp-fleet-note">
+          The live status lights appear once the server has its update. Until then this is the old list of parts - it shows no live state.
+        </div>
+        <div className="cp-card-row cp-wrap">
+          {Object.entries(legacy).map(([phase, members]) => (
+            <div className="cp-card" key={phase}>
+              <h3>{OLD_PHASE_LABELS[phase] || phase}</h3>
+              <ul className="cp-list">
+                {(Array.isArray(members) ? members : []).map((m, i) => <li key={i}>{m}</li>)}
+              </ul>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+  if (!rep) return error ? <ErrorBox error={error} /> : <Loading />;
+
+  const attention = [];
+  for (const ph of rep.phases) for (const a of ph.agents) if (a.light === 'red' || a.light === 'amber') attention.push({ ph, a });
+  attention.sort((x, y) => LIGHT_ORDER[x.a.light] - LIGHT_ORDER[y.a.light]);
+  const c = rep.counts || {};
 
   return (
-    <div className="cp-card-row cp-wrap">
-      {Object.entries(agents).map(([phase, members]) => (
-        <div className="cp-card" key={phase}>
-          <h3>{PHASE_LABELS[phase] || phase}</h3>
-          <ul className="cp-list">
-            {(Array.isArray(members) ? members : []).map((m, i) => (
-              <li key={i}>{m} <span className="cp-pill ok">ready</span></li>
-            ))}
-          </ul>
+    <div className="cp-fleet">
+      <ErrorBox error={error} />
+      <div className="cp-card cp-fleet-head">
+        <span className={`cp-dot big ${rep.light}`} title={LIGHT_WORD[rep.light]} />
+        <div className="cp-fleet-head-text">
+          <h3>{rep.summary}</h3>
+          <div className="cp-fleet-sub">
+            {c.green || 0} working · {c.amber || 0} to look at · {c.red || 0} stopped · {c.grey || 0} off or idle
+          </div>
+          <div className="cp-fleet-sub">
+            Checked {checkedAt ? checkedAt.toLocaleTimeString() : '—'} · refreshes every 30 s
+            {rep.version ? ' · version ' + rep.version : ''}
+          </div>
         </div>
-      ))}
+        <button className="cp-btn small" disabled={refreshing} onClick={() => load(true)}>{refreshing ? 'Checking…' : 'Refresh'}</button>
+      </div>
+
+      {attention.length > 0 && (
+        <div className="cp-card cp-fleet-attn">
+          <h3>Needs attention</h3>
+          {attention.map(({ ph, a }) => (
+            <FleetAgent key={a.id} a={a} sub={'Phase ' + ph.number + ' · ' + ph.name} onOpen={open} />
+          ))}
+        </div>
+      )}
+
+      <div className="cp-fleet-grid">
+        {rep.phases.map((ph) => (
+          <div className="cp-card cp-fleet-phase" key={ph.id}>
+            <h3>
+              <span className={`cp-dot ${ph.light}`} />
+              <span className="cp-fleet-phase-name">Phase {ph.number} — {ph.name}</span>
+              <span className={`cp-pill ${LIGHT_PILL[ph.light] || 'mute'}`}>{LIGHT_WORD[ph.light]}</span>
+            </h3>
+            {ph.agents.map((a) => <FleetAgent key={a.id} a={a} onOpen={open} />)}
+          </div>
+        ))}
+      </div>
+      <p className="cp-muted">
+        Green = working · amber = needs a look soon · red = stopped, posts are affected · grey = off, or idle on purpose.
+        Plain checks on the real system - nothing on this page changes anything.
+      </p>
     </div>
   );
 }
