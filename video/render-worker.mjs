@@ -21,6 +21,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { describeAudio } from './describe-audio.mjs';
+import { fetchTiktok, tiktokLink, fetchDir, addToList } from './tiktok-fetch.mjs';
 
 const [major, minor] = process.versions.node.split('.').map(Number);
 if (major < 20 && !(major === 19 && minor >= 8)) {
@@ -72,7 +73,9 @@ const WATCH = process.argv.includes('--watch');
 // Analyze = autopilot measuring a library video (frames + sound), MagicCut =
 // the autopilot's branded edit of it, Describe = "Analyze & name" in the
 // Library (frames, a photo or a sound picture for the namer - 2026-11-12).
-const TEMPLATES = new Set(['MenuCard', 'ScriptPromo', 'ReviewQuote', 'Analyze', 'MagicCut', 'Describe']);
+// Fetch = a TikTok video the harvest listed, taken here without TikTok's logo
+// and uploaded like the owner's saved copy (tiktok-fetch.mjs, 2026-12-09).
+const TEMPLATES = new Set(['MenuCard', 'ScriptPromo', 'ReviewQuote', 'Analyze', 'MagicCut', 'Describe', 'Fetch']);
 const MEDIA_EXT = /\.(jpe?g|png|webp|gif|mp4|mov|webm|m4a|mp3)$/i;
 const MEDIA_ROOTS = (process.env.MEDIA_ROOTS || 'D:\\Projects\\Sams.ge\\images')
   .split(';').map((r) => path.resolve(r.trim())).filter(Boolean);
@@ -512,6 +515,52 @@ async function describeJob(job, jobId, staged, stagingDir) {
   console.log('[worker] job #' + jobId + ' (Describe) DONE - media #' + mediaId);
 }
 
+// Fetch: one TikTok video the harvest listed. yt-dlp takes TikTok's playback
+// copy (no TikTok logo) from the public post; it is kept in FETCH_DIR and
+// uploaded like the owner's saved copy, which stages it for his review.
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function fetchJob(job, jobId) {
+  const p = parseParams(job);
+  const id = String(p.id || '');
+  if (p.platform !== 'tiktok' || !/^\d{5,30}$/.test(id)) throw new Error('Fetch job without a TikTok video id');
+  const url = tiktokLink(p.url, id);
+  if (!url) throw new Error('Fetch job without a TikTok post link for video ' + id);
+  const dir = fetchDir();
+  let got = null;
+  for (let attempt = 1; !got; attempt++) {
+    try {
+      got = await fetchTiktok({ url, id, ffmpeg: FFMPEG, dir, log: (m) => console.log('[worker]   ' + m) });
+    } catch (err) {
+      // Now and then TikTok turns one request away ("Your IP address is
+      // blocked from accessing this post") and serves the next one.
+      if (attempt >= 3 || !/blocked|429|too many|timed out|timeout|ECONNRESET|HTTP Error 5\d\d|Unable to download/i.test(err.message)) throw err;
+      console.log('[worker]   TikTok turned it away - trying again in ' + attempt * 30 + ' s');
+      await sleep(attempt * 30000);
+    }
+  }
+  const form = new FormData();
+  form.append('platform', 'tiktok');
+  form.append('id', id);
+  form.append('via', 'pc');
+  form.append('file', await openAsBlob(got.file, { type: 'video/mp4' }), path.basename(got.file));
+  let mediaId = null;
+  let where = 'already in the library';
+  try {
+    const up = await apiCall('POST', '/api/harvest/upload', form);
+    mediaId = Number(up.media_id) || null;
+    where = 'library #' + mediaId;
+  } catch (err) {
+    if (!/HTTP 409/.test(err.message)) throw err; // 409: saved by hand meanwhile
+  }
+  addToList(dir, {
+    date: got.date, id, views: p.views, file: path.basename(got.file), sizeMb: Math.round(got.bytes / 104857.6) / 10,
+    resolution: (got.width || '?') + 'x' + (got.height || '?') + ' ' + got.codec, media: where, caption: p.caption || p.title
+  });
+  await apiCall('POST', '/api/render-jobs/' + jobId + '/status', { status: 'done', output_media_id: mediaId });
+  console.log('[worker] job #' + jobId + ' DONE -> TikTok ' + id + ', ' + where + ' (copy kept in ' + dir + ')');
+  await sleep(4000); // gentle with TikTok between videos
+}
+
 async function renderJob(job) {
   // Re-validate everything this machine will act on. The server is not trusted.
   const jobId = Number(job.id);
@@ -520,6 +569,10 @@ async function renderJob(job) {
 
   console.log('[worker] job #' + jobId + ' (' + job.template + ') starting');
   await apiCall('POST', '/api/render-jobs/' + jobId + '/status', { status: 'rendering' });
+  if (job.template === 'Fetch') {
+    await fetchJob(job, jobId);
+    return;
+  }
 
   const stagingDir = path.join(HERE, 'public', 'jobs', String(jobId));
   fs.mkdirSync(stagingDir, { recursive: true });

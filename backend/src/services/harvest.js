@@ -46,6 +46,7 @@ const state = {
   // check only (dry_run): nothing downloaded or staged, the Instagram/Facebook finds are counted
   dryRun: false,
   wouldStage: 0,
+  fetchQueued: 0,
   error: null
 };
 
@@ -71,6 +72,22 @@ const numOrNull = (v) => {
 
 function status() {
   return { ...state, log: state.log.slice(-30), skipped: state.skipped.slice(-30), manual: state.manual.slice(0, 25) };
+}
+
+// status() plus where each listed TikTok video's PC fetch stands (for the panel).
+async function statusFull() {
+  const s = status();
+  s.pc_fetch = true;
+  if (s.manual.some((m) => m.platform === 'tiktok')) {
+    const jobs = await fetchJobs();
+    if (jobs) {
+      s.manual = s.manual.map((m) => {
+        const j = m.platform === 'tiktok' ? jobs.get(String(m.id)) : null;
+        return j ? { ...m, fetch: { status: j.status, error: j.error ? String(j.error).slice(0, 240) : null } } : m;
+      });
+    }
+  }
+  return s;
 }
 
 async function alreadyHarvested(platform, platformMediaId) {
@@ -418,6 +435,7 @@ async function runHarvest(minViews, limit, dryRun) {
   state.minViews = minViews;
   state.dryRun = !!dryRun;
   state.wouldStage = 0;
+  state.fetchQueued = 0;
   state.scanned = 0;
   state.staged = 0;
   state.viewLookupFailures = 0;
@@ -486,7 +504,12 @@ async function runHarvest(minViews, limit, dryRun) {
         state.skipped.push(c.platform + ' ' + c.id + ': ' + err.message);
       }
     }
-    let doneMsg = 'done' + (dryRun ? ' (check only) - ' + state.wouldStage + ' would be staged, ' : ' - ' + state.staged + ' staged for your review, ') + state.manual.length + ' to save from TikTok/YouTube, ' + state.skipped.length + ' skipped';
+    // TikTok: the video worker on the owner's PC fetches them (queueFetches)
+    state.fetchQueued = dryRun ? 0 : await queueFetches(state.manual);
+    const ttListed = state.manual.filter((m) => m.platform === 'tiktok').length;
+    let doneMsg = 'done' + (dryRun ? ' (check only) - ' + state.wouldStage + ' would be staged, ' + state.manual.length + ' TikTok/YouTube listed, '
+      : ' - ' + state.staged + ' staged for your review, ' + ttListed + ' TikTok for your PC to fetch, ' + (state.manual.length - ttListed) + ' to save from YouTube, ') +
+      state.skipped.length + ' skipped';
     if (state.viewLookupFailures > 0) {
       const by = Object.entries(state.lookupFailuresBy).map(([pl, n]) => (PLATFORM_NAME[pl] || pl) + ' ' + n).join(', ');
       doneMsg += ' | WARNING: ' + state.viewLookupFailures + ' view lookups failed' + (by ? ' (' + by + ')' : '') +
@@ -502,6 +525,68 @@ async function runHarvest(minViews, limit, dryRun) {
   }
 }
 
+// TikTok videos are fetched by the video worker on the owner's PC (owner
+// 2026-12-09: "when harvesting from tiktok it asks me to upload the saved
+// video, i do not have the saved video ... find a work around ... so that i
+// get the video without the tiktok watermarks"). One 'Fetch' render job per
+// listed video: the PC takes TikTok's playback copy - it has no TikTok logo -
+// anonymously from the public post (video/tiktok-fetch.mjs) and uploads it to
+// POST /api/harvest/upload like the owner's own saved copy. This server still
+// never takes a TikTok file itself: it holds the TikTok connection.
+const FETCH_ID_OK = /^\d{5,30}$/;
+
+// The newest Fetch job per TikTok video id (null: database unavailable).
+async function fetchJobs() {
+  const rows = await db.query("SELECT id, status, error, params, output_media_id FROM render_jobs WHERE template = 'Fetch' ORDER BY id DESC LIMIT 300");
+  if (rows === null) return null;
+  const byId = new Map();
+  for (const r of rows) {
+    let p = null;
+    try { p = JSON.parse(r.params || 'null'); } catch { p = null; }
+    if (!p || p.platform !== 'tiktok' || !FETCH_ID_OK.test(String(p.id || ''))) continue;
+    if (!byId.has(String(p.id))) byId.set(String(p.id), { job_id: r.id, status: r.status, error: r.error || null, params: p, media_id: r.output_media_id || null });
+  }
+  return byId;
+}
+
+// Queue a Fetch job for every listed TikTok video that has none on its way.
+// A video whose earlier fetch failed is tried again. Returns how many.
+async function queueFetches(items) {
+  const tt = (items || []).filter((m) => m.platform === 'tiktok' && FETCH_ID_OK.test(String(m.id)) && m.permalink);
+  if (!tt.length) return 0;
+  const jobs = await fetchJobs();
+  if (jobs === null) {
+    note('could not hand the TikTok videos to your PC: database unavailable');
+    return 0;
+  }
+  let n = 0;
+  for (const m of tt) {
+    const j = jobs.get(String(m.id));
+    if (j && (j.status === 'queued' || j.status === 'rendering')) continue;
+    const params = {
+      platform: 'tiktok', id: String(m.id), url: m.permalink, views: Number(m.views) || 0,
+      title: String(m.title || '').slice(0, 140), caption: String(m.caption || ''), timestamp: m.timestamp || null
+    };
+    const r = await db.query("INSERT INTO render_jobs (template, params, status) VALUES ('Fetch', ?, 'queued')", [JSON.stringify(params)]);
+    if (r && r.insertId) n++;
+  }
+  if (n) note(n + ' TikTok video(s) handed to the video worker on your PC - it fetches them without the TikTok logo');
+  return n;
+}
+
+// The details of a TikTok video from its Fetch job - for an upload that
+// arrives after the server restarted (the harvest's list lives in memory).
+async function itemFromFetchJob(id) {
+  const jobs = await fetchJobs();
+  const j = jobs && jobs.get(String(id));
+  if (!j || !['queued', 'rendering'].includes(j.status)) return null;
+  const p = j.params;
+  return {
+    platform: 'tiktok', id: String(id), views: Number(p.views) || 0, title: String(p.title || ''),
+    caption: String(p.caption || ''), permalink: String(p.url || '')
+  };
+}
+
 // The owner's saved copy of a TikTok / YouTube top video (multer already
 // wrote it to the media folder): into the library as a harvested repost and
 // staged for review on that platform - like a downloaded Instagram reel. The
@@ -509,7 +594,7 @@ async function runHarvest(minViews, limit, dryRun) {
 // on an error the caller removes the file.
 const ID_OK = { tiktok: /^\d{5,30}$/, youtube: /^[A-Za-z0-9_-]{11}$/ };
 const DEFAULT_CAPTION = "Sam's - More Than Pizza 🍕";
-async function stageUpload(file, platform, id) {
+async function stageUpload(file, platform, id, via) {
   platform = String(platform || '');
   id = String(id || '');
   if (!ID_OK[platform]) return { status: 400, error: 'platform must be tiktok or youtube' };
@@ -517,7 +602,8 @@ async function stageUpload(file, platform, id) {
   if (!file || !/^video\//.test(String(file.mimetype || ''))) return { status: 400, error: 'Pick the saved video file (MP4 or MOV)' };
   const before = await alreadyHarvested(platform, id);
   if (before) return { status: 409, error: 'This ' + (platform === 'tiktok' ? 'TikTok' : 'YouTube') + ' video is in the library already' };
-  const item = state.manual.find((x) => x.platform === platform && x.id === id) || null;
+  let item = state.manual.find((x) => x.platform === platform && x.id === id) || null;
+  if (!item && platform === 'tiktok') item = await itemFromFetchJob(id); // the server restarted since the harvest
   const name = String(file.originalname || '').replace(/\.[A-Za-z0-9]{2,4}$/, '').slice(0, 120);
   const k = item && item.views >= 1000 ? Math.round(item.views / 1000) + 'K' : item ? String(item.views) : '';
   // YouTube: nothing from its API is kept (title, numbers) - the file name is his own.
@@ -541,7 +627,9 @@ async function stageUpload(file, platform, id) {
     return { status: 503, error: 'Database unavailable' };
   }
   state.manual = state.manual.filter((x) => !(x.platform === platform && x.id === id));
-  note('staged ' + platform + ' ' + id + ' from your upload (library #' + media.insertId + ')');
+  // Saved by hand while the PC's fetch still waited: that fetch is not needed any more.
+  if (platform === 'tiktok') await db.query("DELETE FROM render_jobs WHERE template = 'Fetch' AND status = 'queued' AND params LIKE ?", ['%"id":"' + id + '"%']);
+  note('staged ' + platform + ' ' + id + (via === 'pc' ? ' fetched by your PC' : ' from your upload') + ' (library #' + media.insertId + ')');
   return { status: 201, ok: true, media_id: media.insertId, queue_id: q.insertId };
 }
 
@@ -553,4 +641,7 @@ function start(minViews, limit, dryRun) {
   return { ok: true };
 }
 
-module.exports = { start, status, stageUpload, _usedBefore: usedBefore, _captionKey: captionKey, _state: state };
+module.exports = {
+  start, status, statusFull, stageUpload, queueFetches,
+  _usedBefore: usedBefore, _captionKey: captionKey, _state: state, _fetchJobs: fetchJobs
+};

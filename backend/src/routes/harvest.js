@@ -21,13 +21,18 @@ router.post('/harvest/top', (req, res) => {
   res.status(202).json({ ok: true, note: 'Harvest running in the background - poll /api/harvest/status' });
 });
 
-// GET /api/harvest/status
-router.get('/harvest/status', (req, res) => {
-  res.json(harvest.status());
+// GET /api/harvest/status - with where each TikTok video's PC fetch stands
+router.get('/harvest/status', async (req, res) => {
+  try {
+    res.json(await harvest.statusFull());
+  } catch {
+    res.json(harvest.status());
+  }
 });
 
-// POST /api/harvest/upload (multipart: file, platform = tiktok|youtube, id) -
-// the owner's saved copy of a TikTok / YouTube top video the harvest listed.
+// POST /api/harvest/upload (multipart: file, platform = tiktok|youtube, id,
+// via? = pc) - the owner's saved copy of a TikTok / YouTube top video the
+// harvest listed, or the copy the video worker on his PC fetched (via=pc).
 router.post('/harvest/upload', async (req, res) => {
   if (!media.upload) return res.status(503).json({ error: 'Uploads unavailable: multer not installed on server' });
   if (await media.budgetFull()) {
@@ -38,7 +43,7 @@ router.post('/harvest/upload', async (req, res) => {
     if (!req.file) return res.status(400).json({ error: 'No file received (field name must be "file")' });
     let r;
     try {
-      r = await harvest.stageUpload(req.file, req.body.platform, req.body.id);
+      r = await harvest.stageUpload(req.file, req.body.platform, req.body.id, req.body.via === 'pc' ? 'pc' : 'owner');
     } catch (e) {
       r = { status: 500, error: e.message };
     }

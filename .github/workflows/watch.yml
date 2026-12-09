@@ -14,8 +14,13 @@ name: Outside watcher
 
 on:
   schedule:
-    - cron: '7,37 * * * *'
+    - cron: '9,39 * * * *'
   workflow_dispatch:
+  # A change to this file runs it once straight away. GitHub had not started
+  # the schedule by itself in the first 11 hours (2026-12-09, no runs at all).
+  push:
+    branches: [main]
+    paths: ['.github/workflows/watch.yml']
 
 permissions:
   contents: read

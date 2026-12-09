@@ -21,6 +21,16 @@ const QUEUE_VIEWS = [
 ];
 const COMMIT_ON_UPLOAD = ['tiktok', 'youtube'];
 
+// Harvested TikTok videos are fetched by the video worker on the owner's PC
+// (2026-12-09) - m.fetch is where that stands.
+const fetching = (m) => !!(m.fetch && (m.fetch.status === 'queued' || m.fetch.status === 'rendering'));
+function manualSummary(list) {
+  const busy = list.filter(fetching).length;
+  const rest = list.length - busy;
+  return [busy ? busy + ' TikTok being fetched by your PC' : '', rest ? rest + ' to save from TikTok/YouTube' : '']
+    .filter(Boolean).join(' · ');
+}
+
 const parseJson = (t) => { try { return JSON.parse(t || 'null'); } catch { return null; } };
 
 // What the autopilot did to this video, and the remake buttons.
@@ -603,6 +613,7 @@ export function PublishQueue() {
   // ----- harvest of the account's own top videos -----
   const [harvest, setHarvest] = useState(null);
   const harvestPollRef = useRef(null);
+  const harvestLeftRef = useRef(null); // TikTok/YouTube videos still listed at the last look
   // TikTok / YouTube video whose saved file is being uploaded ("platform:id")
   const [harvestUp, setHarvestUp] = useState(null);
 
@@ -613,9 +624,15 @@ export function PublishQueue() {
         setHarvest(r.data);
         clearTimeout(harvestPollRef.current);
         if (r.data.running) {
+          harvestLeftRef.current = null;
           harvestPollRef.current = setTimeout(pollHarvest, 5000);
         } else if (r.data.finishedAt) {
-          load(); // staged rows just landed in the queue below
+          const left = (r.data.manual || []).length;
+          // staged rows just landed in the queue below (and one more each time the PC stages a TikTok video)
+          if (harvestLeftRef.current === null || left < harvestLeftRef.current) load();
+          harvestLeftRef.current = left;
+          // TikTok videos the video worker on the PC is still fetching: look again shortly
+          if ((r.data.manual || []).some(fetching)) harvestPollRef.current = setTimeout(pollHarvest, 20000);
         }
       })
       .catch(() => {
@@ -1095,8 +1112,12 @@ export function PublishQueue() {
         <p className="cp-muted">
           Finds your own videos with 5,000+ views on Instagram, Facebook, TikTok and YouTube.
           Instagram and Facebook videos are pulled into the media library and staged below as reposts.
-          TikTok and YouTube do not hand the video file to apps, so their top videos are listed here:
-          save the file and upload it next to the video, and it is staged the same way. Nothing publishes without your Approve.
+          {harvest && harvest.pc_fetch
+            ? ' TikTok videos are fetched by the video worker on your PC (START_WORKER.bat), without the TikTok logo, and staged the same way.' +
+              ' YouTube does not hand its video file to apps: its top videos are listed here to save and upload.'
+            : ' TikTok and YouTube do not hand the video file to apps, so their top videos are listed here:' +
+              ' save the file and upload it next to the video, and it is staged the same way.'}
+          {' '}Nothing publishes without your Approve.
         </p>
         <button className="cp-btn" onClick={startHarvest} disabled={harvest && harvest.running}>
           {harvest && harvest.running ? 'Harvesting…' : 'Harvest 5K+ view videos'}
@@ -1106,7 +1127,7 @@ export function PublishQueue() {
             {harvest.running ? 'Running… ' : harvest.finishedAt ? 'Last run: ' : ''}
             scanned {harvest.scanned} · {harvest.dryRun ? 'check only, ' + (harvest.wouldStage || 0) + ' Instagram/Facebook to stage on a real run' : 'staged ' + harvest.staged}
             {harvest.error ? ' · failed: ' + harvest.error : ''}
-            {harvest.manual && harvest.manual.length > 0 ? ' · ' + harvest.manual.length + ' to save from TikTok/YouTube' : ''}
+            {harvest.manual && harvest.manual.length > 0 ? ' · ' + manualSummary(harvest.manual) : ''}
             {!harvest.running && harvest.skipped && harvest.skipped.length > 0 && (
               <> · skipped {harvest.skipped.length}: {harvest.skipped.slice(-3).join('; ')}</>
             )}
@@ -1114,23 +1135,34 @@ export function PublishQueue() {
         )}
         {harvest && !harvest.running && harvest.manual && harvest.manual.length > 0 && (
           <div style={{ marginTop: 10 }}>
-            <strong>Save these from TikTok / YouTube, then upload them here</strong>
+            <strong>{harvest.pc_fetch ? 'TikTok and YouTube videos from this harvest' : 'Save these from TikTok / YouTube, then upload them here'}</strong>
             <p className="cp-muted" style={{ margin: '4px 0 8px' }}>
+              {harvest.pc_fetch && 'TikTok: the video worker on your PC fetches each one without the TikTok logo and stages it below - keep START_WORKER.bat running. '}
               YouTube: YouTube Studio → Content → ⋮ next to the video → Download.
-              TikTok: best the original from your phone - TikTok's own download adds the TikTok logo, and Instagram shows videos with another app's logo to fewer people.
+              {!harvest.pc_fetch && " TikTok: best the original from your phone - TikTok's own download adds the TikTok logo, and Instagram shows videos with another app's logo to fewer people."}
             </p>
             <ul className="cp-list">
               {harvest.manual.map((m) => {
                 const key = m.platform + ':' + m.id;
                 const name = m.platform === 'tiktok' ? 'TikTok' : 'YouTube';
+                const f = m.fetch || null;
+                const busy = fetching(m);
                 return (
                   <li key={key} style={{ marginBottom: 8 }}>
                     <strong>{name} · {Number(m.views).toLocaleString('en-US')} views</strong>
                     {m.title ? ' · ' + m.title : ''}
+                    {f && (
+                      <div className="cp-muted" style={{ marginTop: 2 }}>
+                        {f.status === 'queued' ? '⏳ Waiting for the video worker on your PC'
+                          : f.status === 'rendering' ? '⬇ Your PC is fetching it now'
+                            : f.status === 'done' ? '✓ Fetched by your PC'
+                              : '✗ Your PC could not fetch it' + (f.error ? ': ' + f.error : '') + ' - upload a saved copy, or harvest again to retry'}
+                      </div>
+                    )}
                     <div className="cp-content-actions" style={{ marginTop: 4 }}>
                       {m.permalink && <a className="cp-btn small ghost" href={m.permalink} target="_blank" rel="noopener noreferrer">Open on {name}</a>}
-                      <label className={'cp-btn small' + (harvestUp ? ' disabled' : '')} style={{ cursor: harvestUp ? 'wait' : 'pointer' }}>
-                        {harvestUp === key ? 'Uploading…' : 'Upload the saved file'}
+                      <label className={'cp-btn small' + (busy ? ' ghost' : '') + (harvestUp ? ' disabled' : '')} style={{ cursor: harvestUp ? 'wait' : 'pointer' }}>
+                        {harvestUp === key ? 'Uploading…' : busy ? 'Upload a saved copy instead' : 'Upload the saved file'}
                         <input type="file" accept="video/*" style={{ display: 'none' }} disabled={!!harvestUp}
                           onChange={(e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; uploadHarvested(m, f); }} />
                       </label>
