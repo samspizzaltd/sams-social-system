@@ -5,7 +5,8 @@
   "main": "backend/src/index.js",
   "scripts": {
     "start": "node backend/src/index.js",
-    "dev": "node backend/src/index.js"
+    "dev": "node backend/src/index.js",
+    "test": "node --test \"backend/test/*.test.js\""
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.122.0",

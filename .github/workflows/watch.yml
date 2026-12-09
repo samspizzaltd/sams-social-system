@@ -1,0 +1,97 @@
+# The outside watcher (owner 2026-12-09: "put a check so this does not happen
+# again ... I was not notified"). Every 30 minutes, from GitHub's machines -
+# outside our server - it checks:
+#  - the panel's public address answers (/health),
+#  - the server's own watchdog checked within the last 20 minutes
+#    (/status/watchdog; when the server is down, its watchdog cannot text),
+#  - Samantha answers on sams.ge (/chat-api/health).
+# A problem seen twice, a minute apart, opens ONE issue "Outside watcher: ..."
+# (GitHub emails it to the repository's watchers), noted again only when the
+# problems change, and closed by itself once everything answers.
+# The server's watchdog checks in turn that this workflow keeps running:
+# GitHub switches scheduled workflows off after 60 days without a commit.
+name: Outside watcher
+
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: outside-watcher
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Check the public addresses (twice, a minute apart, before calling it a problem)
+        id: check
+        shell: bash
+        run: |
+          set +e
+          check() {
+            local out=() body at age
+            body=$(curl -s -m 20 https://api.sams-social-system.sams.ge/health)
+            echo "$body" | grep -q '"status":"ok"' || out+=("The panel's address (api.sams-social-system.sams.ge/health) does not answer")
+            body=$(curl -s -m 20 https://api.sams-social-system.sams.ge/status/watchdog)
+            at=$(printf '%s' "$body" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("checked_at") or "")' 2>/dev/null)
+            if [ -z "$at" ]; then
+              out+=("The server's watchdog is not reporting (api.sams-social-system.sams.ge/status/watchdog)")
+            else
+              age=$(( $(date -u +%s) - $(date -u -d "$at" +%s) ))
+              [ "$age" -gt 1200 ] && out+=("The server's watchdog last checked $((age / 60)) minutes ago - it checks every 5")
+            fi
+            body=$(curl -s -m 20 https://sams.ge/chat-api/health)
+            echo "$body" | grep -q '"ok":true' || out+=("Samantha (sams.ge/chat-api/health) does not answer")
+            printf '%s\n' "${out[@]}"
+          }
+          first=$(check)
+          if [ -n "$first" ]; then
+            echo "First look found:"; echo "$first"; sleep 60
+            second=$(check)
+          else
+            second=""
+          fi
+          echo "Result:"; [ -n "$second" ] && echo "$second" || echo "all answering"
+          {
+            echo 'problems<<EOF_PROBLEMS'
+            [ -n "$second" ] && echo "$second" | sed 's/^/- /'
+            echo 'EOF_PROBLEMS'
+          } >> "$GITHUB_OUTPUT"
+      - name: Open, note or close the alarm issue
+        uses: actions/github-script@v7
+        env:
+          PROBLEMS: ${{ steps.check.outputs.problems }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const problems = String(process.env.PROBLEMS || '').trim();
+            const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+            const open = (await github.rest.issues.listForRepo({ owner, repo, state: 'open', labels: 'outside-watcher', per_page: 10 })).data
+              .filter((i) => !i.pull_request);
+            if (problems) {
+              const note = problems + '\n\nThe server texts the owner about problems itself - but not when the server itself is down. ' +
+                'This issue is the alarm for that case and closes by itself once everything answers again.';
+              if (!open.length) {
+                await github.rest.issues.create({ owner, repo, title: 'Outside watcher: something on the server is not answering',
+                  body: 'Found at ' + stamp + ':\n\n' + note, labels: ['outside-watcher'] });
+              } else {
+                const comments = (await github.rest.issues.listComments({ owner, repo, issue_number: open[0].number, per_page: 100 })).data;
+                const lastText = comments.length ? comments[comments.length - 1].body : open[0].body;
+                if (!String(lastText || '').includes(problems)) {
+                  await github.rest.issues.createComment({ owner, repo, issue_number: open[0].number, body: 'Changed at ' + stamp + ':\n\n' + note });
+                }
+              }
+              core.warning(problems);
+            } else {
+              for (const i of open) {
+                await github.rest.issues.createComment({ owner, repo, issue_number: i.number, body: 'Everything answers again at ' + stamp + '. Closing.' });
+                await github.rest.issues.update({ owner, repo, issue_number: i.number, state: 'closed' });
+              }
+            }

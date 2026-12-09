@@ -26,3 +26,6 @@ name-inputs/
 
 # One-time safety copies written on the server (services/metrics.js)
 backend/backups/
+
+# The watchdog state (services/watchdog.js) - per server, never in git
+backend/state/

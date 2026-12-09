@@ -24,6 +24,9 @@ const metrics = require('./services/metrics');
 const studioRoutes = require('./routes/studio');
 const mediaNamingRoutes = require('./routes/mediaNaming');
 const fleetRoutes = require('./routes/fleet');
+const watchdogRoutes = require('./routes/watchdog');
+const repostsRoutes = require('./routes/reposts');
+const watchdog = require('./services/watchdog');
 const mediaNamer = require('./services/mediaNamer');
 const trendSounds = require('./services/trendSounds');
 const brandConfig = require('./services/brandConfig');
@@ -54,6 +57,7 @@ app.use('/', metaRoutes.publicRouter); // ONLY the OAuth entry points are public
 app.use('/', tiktokRoutes.publicRouter); // same rule: OAuth entry points only
 app.use('/', tiktokBusinessRoutes.publicRouter); // same rule (TikTok business interface)
 app.use('/', youtubeRoutes.publicRouter); // same rule
+app.use('/', watchdogRoutes.publicRouter); // GET /status/watchdog only: alive or not, no details
 app.use('/media', express.static(mediaRoutes.MEDIA_DIR, {
   maxAge: '7d',
   setHeaders: (res) => res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -72,6 +76,8 @@ app.use('/api', metricsRoutes); // real platform numbers (read-only)
 app.use('/api', studioRoutes); // Content Studio: Trending Sounds + Recommendations
 app.use('/api', mediaNamingRoutes); // Library: Analyze & name
 app.use('/api', fleetRoutes); // Agent Fleet: a status light for every part (read-only)
+app.use('/api', watchdogRoutes.apiRouter); // the Auditor + Manager: findings, texts, daily report
+app.use('/api', repostsRoutes); // reposts of past posts that did well, when the Library is empty
 
 // Full system diagnostics (JWT-protected; public /health is deliberately slim)
 app.get('/api/system', (req, res) => {
@@ -208,6 +214,7 @@ const server = app.listen(port, '0.0.0.0', () => {
   metrics.start(); // real Instagram + Facebook numbers, every 3 hours
   trendSounds.start(); // Instagram's trending sounds, every 6 hours (read-only)
   mediaNamer.start(); // Library: names new uploads (when on) and moves namings along
+  watchdog.start(); // the Auditor + Manager: checks every 5 min, texts the owner (server only)
 });
 
 server.on('error', (err) => {

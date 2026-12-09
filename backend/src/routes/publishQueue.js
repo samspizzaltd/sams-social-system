@@ -7,6 +7,7 @@ const autopilot = require('../services/autopilot');
 const dayparts = require('../services/dayparts');
 const publicRoute = require('../services/publicRoute');
 const trendSounds = require('../services/trendSounds');
+const reposts = require('../services/reposts');
 
 // The publish review queue: the ONLY path content takes to the real accounts.
 // Staging is harmless; a row goes public only after the owner clicks Approve
@@ -65,6 +66,17 @@ router.get('/publish-queue', async (req, res) => {
     rows = await db.query(base + ' WHERE q.status = ? ORDER BY q.created_at ASC LIMIT 100', [status]);
   }
   if (rows === null) return res.status(503).json({ error: 'Database unavailable' });
+  // A repost (services/reposts.js) carries the post it repeats, with that post's numbers.
+  const ofIds = [...new Set(rows.filter((q) => q.repost_of).map((q) => Number(q.repost_of)))];
+  if (ofIds.length) {
+    const orig = await db.query(
+      'SELECT q.id, q.platform, q.permalink, q.published_at, pm.views, pm.likes, pm.comments, pm.shares, pm.saves' +
+      ' FROM publish_queue q LEFT JOIN post_metrics pm ON pm.queue_id = q.id WHERE q.id IN (' + ofIds.map(() => '?').join(',') + ')',
+      ofIds
+    );
+    const byId = new Map((orig || []).map((o) => [Number(o.id), o]));
+    for (const q of rows) if (q.repost_of) q.repost = byId.get(Number(q.repost_of)) || { id: Number(q.repost_of) };
+  }
   const routes = await publicRoute.routes();
   for (const q of rows) {
     // Why an approved post is not going out (see services/publicRoute.js)
@@ -77,7 +89,7 @@ router.get('/publish-queue', async (req, res) => {
 // For TikTok rows the body must carry the posting options the owner picked in
 // the approve sheet (TikTok UX requirement: explicit privacy level per post).
 router.post('/publish-queue/:id/approve', async (req, res) => {
-  const row = await db.query('SELECT platform, prep_media_id FROM publish_queue WHERE id = ?', [req.params.id]);
+  const row = await db.query('SELECT platform, prep_media_id, repost_of FROM publish_queue WHERE id = ?', [req.params.id]);
   if (row === null) return res.status(503).json({ error: 'Database unavailable' });
   if (!row.length) return res.status(404).json({ error: 'Not found' });
 
@@ -88,7 +100,7 @@ router.post('/publish-queue/:id/approve', async (req, res) => {
   if (whenAsked !== undefined && whenAsked !== 'now' && whenAsked !== 'slot') {
     return res.status(400).json({ error: 'when must be "now" or "slot"' });
   }
-  const when = whenAsked || (row[0].prep_media_id ? 'slot' : 'now');
+  const when = whenAsked || (row[0].prep_media_id || row[0].repost_of ? 'slot' : 'now');
 
   const routes = await publicRoute.routes();
   let postOptions = null;
@@ -168,7 +180,10 @@ router.post('/publish-queue/:id/approve', async (req, res) => {
   }
 
   // A video made for one part of the day (dayparts.js) takes only slots of that part.
-  const scheduledAt = when === 'slot' ? await autopilot.nextFreeSlot(row[0].platform, await dayparts.forPrep(row[0].prep_media_id)) : null;
+  // A repost takes a window on a day that still has room for reposts (reposts.js: an even pace).
+  const part = await dayparts.forPrep(row[0].prep_media_id);
+  const scheduledAt = when !== 'slot' ? null
+    : row[0].repost_of ? await reposts.nextSlot(row[0].platform, part) : await autopilot.nextFreeSlot(row[0].platform, part);
   const rows = await db.query(
     "UPDATE publish_queue SET status = 'approved_publishing', error = NULL, attempts = 0, creation_id = NULL, post_options = ?, scheduled_at = ? WHERE id = ? AND status IN ('pending_review','failed')",
     [postOptions, scheduledAt, req.params.id]

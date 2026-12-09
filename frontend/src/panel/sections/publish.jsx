@@ -155,6 +155,42 @@ function YouTubeCutNote({ prep }) {
   );
 }
 
+// A repost (backend reposts.js, owner 2026-12-09): with no new videos in the
+// Library, a past post that did well comes back - every platform keeps the
+// caption it had. Shows how each earlier post did.
+const big = (n) => Number(n).toLocaleString('en-US');
+function RepostNote({ rows }) {
+  const seen = new Set();
+  const before = [];
+  for (const q of rows) {
+    const o = q.repost;
+    if (!o || !o.id || seen.has(o.id)) continue;
+    seen.add(o.id);
+    const nums = [['views', 'views'], ['likes', 'likes'], ['comments', 'comments'], ['shares', 'shares'], ['saves', 'saves']]
+      .filter(([k]) => o[k] !== null && o[k] !== undefined && Number(o[k]) > 0)
+      .map(([k, label]) => big(o[k]) + ' ' + label);
+    before.push({ id: o.id, text: (PLATFORM_NAME[o.platform] || o.platform || 'post') + (o.published_at ? ' ' + fmtDate(o.published_at) : '') +
+      ': ' + (nums.length ? nums.join(' · ') : 'no numbers yet'), link: o.permalink });
+  }
+  return (
+    <div className="cp-magic-note">
+      <div>
+        <strong>🔁 Repost:</strong> the Library has no new videos, so this past post that did well comes back.
+        Each platform keeps the caption it had - edit it below if you like. Nothing goes out without your OK.
+      </div>
+      {before.length > 0 && (
+        <div style={{ marginTop: 4 }}>
+          <strong>Before:</strong>{' '}
+          {before.map((b, i) => (
+            <span key={b.id}>{i ? ' | ' : ''}{b.link ? <a href={b.link} target="_blank" rel="noopener noreferrer">{b.text}</a> : b.text}</span>
+          ))}
+        </div>
+      )}
+      <div className="cp-muted" style={{ marginTop: 4 }}>New videos you upload to the Media Library always come first.</div>
+    </div>
+  );
+}
+
 // The Instagram trending sound of one Instagram post (Content Studio →
 // Trending Sounds). Instagram adds the licensed track when it publishes the
 // Reel; the edit's own sound plays under it at the level picked here.
@@ -373,7 +409,7 @@ export function PublishQueue() {
     const id = row.id;
     setError(null);
     setGroupSheet(null);
-    setTkSheet({ id, loading: true, privacy_level: '', disable_comment: false, disable_duet: false, disable_stitch: false, brand_organic: true, when: row.prep_media_id ? 'slot' : 'now' });
+    setTkSheet({ id, loading: true, privacy_level: '', disable_comment: false, disable_duet: false, disable_stitch: false, brand_organic: true, when: row.prep_media_id || row.repost_of ? 'slot' : 'now' });
     try {
       const r = await api.get('/api/tiktok/creator-info');
       // Business interface: TikTok posts are always public, so "Everyone" is the only choice - preselect it.
@@ -393,7 +429,7 @@ export function PublishQueue() {
     // Autopilot rows carry the title Claude wrote for them.
     const preset = parseJson(row.post_options);
     const title = preset && preset.title ? String(preset.title) : firstLine;
-    setYtSheet({ id: row.id, loading: true, title, privacy_status: '', when: row.prep_media_id ? 'slot' : 'now' });
+    setYtSheet({ id: row.id, loading: true, title, privacy_status: '', when: row.prep_media_id || row.repost_of ? 'slot' : 'now' });
     try {
       const r = await api.get('/api/youtube/channel-info');
       // Owner 2026-11-16: approve with one tap - Public is preselected when the
@@ -420,7 +456,7 @@ export function PublishQueue() {
       ids: pending.map((q) => q.id),
       // autopilot posts (also YouTube's own cut, whose card has no g.prep) go
       // out at their posting slot
-      when: g.prep || g.ytPrep || pending.some((q) => q.prep_media_id) ? 'slot' : 'now',
+      when: g.prep || g.ytPrep || pending.some((q) => q.prep_media_id || q.repost_of) ? 'slot' : 'now',
       tk: wantTk ? { loading: true, privacy_level: '', disable_comment: false, disable_duet: false, disable_stitch: false, brand_organic: true } : null,
       yt: yt ? {
         loading: true,
@@ -649,6 +685,7 @@ export function PublishQueue() {
       groups.push(g);
     }
     g.rows.push(q);
+    if (q.repost && q.status === 'pending_review') g.repost = true;
     if (q.prep_media_id && preps[q.prep_media_id] && Number(preps[q.prep_media_id].output_media_id) === Number(q.media_id)) {
       g.prep = preps[q.prep_media_id];
     } else if (q.prep_media_id && preps[q.prep_media_id] && Number(preps[q.prep_media_id].yt_output_media_id) === Number(q.media_id)) {
@@ -1176,7 +1213,8 @@ export function PublishQueue() {
               <div className="cp-card cp-content-item" key={g.media_id}>
                 <div className="cp-content-head">
                   <strong>{g.title || 'video #' + g.media_id}</strong>
-                  {g.prep && <span className="cp-pill ok">✨ prepared by autopilot</span>}
+                  {g.repost && <span className="cp-pill ok">🔁 repost of a post that did well</span>}
+                  {g.prep && !g.repost && <span className="cp-pill ok">✨ prepared by autopilot</span>}
                   {g.ytPrep && <span className="cp-pill ok">▶ YouTube's own cut</span>}
                 </div>
                 <div className="cp-video-group">
@@ -1186,8 +1224,9 @@ export function PublishQueue() {
                     ) : <span className="cp-muted">video file missing on the server</span>}
                   </div>
                   <div>
-                    {g.prep && <MagicNote prep={g.prep} busy={busy} onRemake={remake} onUsePair={usePair} onMove={moveDaypart} />}
-                    {g.ytPrep && <YouTubeCutNote prep={g.ytPrep} />}
+                    {g.repost && <RepostNote rows={g.rows} />}
+                    {g.prep && !g.repost && <MagicNote prep={g.prep} busy={busy} onRemake={remake} onUsePair={usePair} onMove={moveDaypart} />}
+                    {g.ytPrep && !g.repost && <YouTubeCutNote prep={g.ytPrep} />}
                     {g.rows.map(renderRow)}
                     {renderGroupSheet(g)}
                   </div>

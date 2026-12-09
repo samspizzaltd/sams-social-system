@@ -9,6 +9,7 @@ const recommendations = require('./recommendations');
 const montage = require('./montage');
 const dayparts = require('./dayparts');
 const youtubeCut = require('./youtubeCut');
+const reposts = require('./reposts');
 
 // Autopilot (owner request 2026-11-06): "I have provided you with many videos
 // that are ready for publishing - add your magic when publishing them, and
@@ -147,6 +148,11 @@ const ELIGIBLE_SQL =
   "   AND q.status IN ('approved_publishing','publishing','published','unknown','in_drafts'))" +
   " AND (NOT EXISTS (SELECT 1 FROM publish_queue q WHERE q.media_id = m.id)" +
   "   OR EXISTS (SELECT 1 FROM publish_queue q WHERE q.media_id = m.id AND q.status IN ('pending_review','failed')))";
+
+// Library videos waiting to be prepared (reposts.js: "out of material" = 0).
+async function libraryWaiting() {
+  return count('SELECT COUNT(*) AS n ' + ELIGIBLE_SQL);
+}
 
 async function queueNewVideos() {
   const fresh = await db.query('SELECT m.id ' + ELIGIBLE_SQL + ' ORDER BY m.id ASC LIMIT 10');
@@ -1316,6 +1322,7 @@ async function tick() {
     await queueNewVideos();
     await writeNext();
     await montage.planNext({ preparingCount });
+    await reposts.tick(); // out of new videos? past posts that did well go back into review (reposts.js)
     state.lastOkAt = Date.now();
   } catch (err) {
     state.lastError = err.message;
@@ -1465,7 +1472,7 @@ async function listPreps() {
 }
 
 module.exports = {
-  isOn, setOn, workerSeen, nextFreeSlot, parseSlots,
+  isOn, setOn, workerSeen, nextFreeSlot, parseSlots, connectedPlatforms, libraryWaiting,
   saveAnalysis, onJobStatus, prepareAgain, usePair, moveDaypart, skip, forgetFrames,
   start, status, health, listPreps, handStaged, PREP_DIR,
   tick, // exported for the test harness

@@ -14,6 +14,7 @@ const dayparts = require('./dayparts');
 const publicRoute = require('./publicRoute');
 const tiktokBusiness = require('./tiktokBusiness');
 const metrics = require('./metrics');
+const reposts = require('./reposts');
 
 // Agent Fleet status lights (owner 2026-12-03: "start with the status lights").
 // One light per working part of the system, grouped by phase. Plain checks on
@@ -324,6 +325,40 @@ async function autopilotAgent(ctx) {
   return set(a, 'green', 'Idle - no new videos in the Library');
 }
 
+async function repostsAgent(ctx) {
+  const a = agent('reposts', 'Reposts',
+    'When the Library has no new videos, puts past posts that did well back in your review - one post for every platform', 'media/publish');
+  let r;
+  try {
+    r = await reposts.status();
+  } catch (err) {
+    return set(a, 'amber', 'Could not check: ' + clip(err.message, 140));
+  }
+  if (!r.enabled) return set(a, 'grey', 'Switched off');
+  if (r.good !== null) {
+    a.details.push(pl(r.good, 'past video') + ' did at least as well as a typical post · ' + r.per_day + ' a day' +
+      ' · a video comes back ' + r.gap_days + ' days after it last went out at the earliest');
+  }
+  const last = r.last;
+  if (last && last.queued && last.queued.length) {
+    a.last_run = last.at;
+    a.details.push('Last put back: ' + when(last.at, ctx.now) + ' - ' + last.queued.map((q) => clip(q.title || 'video #' + q.key, 60)).join(' · '));
+  }
+  if (r.next_up && r.next_up.length) a.details.push('Next up: ' + r.next_up.slice(0, 3).map((x) => clip(x.title || 'video #' + x.video, 50)).join(' · '));
+  if (!ctx.on) return set(a, 'grey', 'Paused - the master switch is OFF');
+  const m = r.material;
+  if (!m) return set(a, 'amber', 'Could not read the database');
+  if (!m.out) {
+    return set(a, 'green', 'Not needed - ' + (m.waiting ? pl(m.waiting, 'new video') + ' waiting to be prepared'
+      : m.preparing ? pl(m.preparing, 'new video') + ' being prepared' : pl(m.fresh, 'new video') + ' waiting for your review'));
+  }
+  const busy = [r.waiting_review ? pl(r.waiting_review, 'repost') + ' waiting for your review' : null, r.booked ? r.booked + ' booked' : null].filter(Boolean);
+  if (busy.length) return set(a, 'green', 'No new videos - circulating past posts that did well: ' + busy.join(', '));
+  if (r.free) return set(a, 'green', 'No new videos - ' + pl(r.free, 'past post') + ' that did well ready to go back into your review');
+  return set(a, 'amber', 'No new videos, and no past post that did well can be reposted' + (r.next_free_at ? ' before ' + when(r.next_free_at, ctx.now) : ' yet'),
+    { action: 'Upload new videos or clips in the Media Library' });
+}
+
 async function workerAgent(ctx) {
   const a = agent('worker', 'PC render worker', 'Makes the edits and montages on your PC (video/START_WORKER.bat)', 'media/renders');
   const seenS = num(ctx.ap.worker_last_seen_s);
@@ -620,6 +655,61 @@ function readinessAgent() {
   return set(a, 'grey', 'See Monetization → Opportunities - the Dashboard tells you when a bar is reached');
 }
 
+// ---------- Oversight: the Auditor and the Manager (services/watchdog.js) ----------
+
+// Loaded on use: watchdog.js reads this file's report, this file reads its status.
+const watchdogStatus = () => require('./watchdog').status();
+
+function auditorAgent(ctx) {
+  const a = agent('auditor', 'Auditor (watchdog)',
+    'Every 5 minutes checks every light on this page, the public addresses, Samantha, the websites, the scheduled jobs and the portal backup - and texts you when something stops', 'growth/fleet');
+  const w = watchdogStatus();
+  if (!w.enabled) return set(a, 'grey', 'Off - it runs on the server only');
+  if (!w.last_run_at) {
+    return ctx.uptime < 8 * MIN ? set(a, 'grey', 'Starting - the first check runs 3 minutes after the server starts')
+      : set(a, 'red', 'Has not run since the server started', { action: 'Needs a technical look' });
+  }
+  a.last_run = w.last_run_at;
+  const age = ctx.now - w.last_run_at;
+  if (age > 15 * MIN) return set(a, 'red', 'Stopped - its last check was ' + dur(age) + ' ago', { action: 'Needs a technical look' });
+  if (w.last_text) {
+    a.details.push('Last text to you: ' + when(w.last_text.at, ctx.now) + ' (' + w.last_text.kind + ', ' +
+      (w.last_text.ok ? 'sent' : 'NOT sent - ' + clip(w.last_text.why, 100)) + ')');
+  }
+  if (w.github && w.github.note) a.details.push('Outside watcher on GitHub: ' + w.github.note);
+  // what only the auditor can see - the rest already has its own light on this page
+  const outside = w.open.filter((x) => !x.key.startsWith('fleet:'));
+  for (const x of outside) a.details.push((x.level === 'red' ? 'Stopped: ' : 'Look at: ') + x.text);
+  if (!w.texts_ready) {
+    return set(a, 'amber', 'Checking, but it cannot text you - the SMS settings are missing on the server',
+      { action: 'Add UBILL_API_KEY and OWNER_NOTIFY_PHONE to the server .env' });
+  }
+  if (w.last_text && !w.last_text.ok) return set(a, 'amber', 'Checking, but its last text did not go out: ' + clip(w.last_text.why, 120));
+  const red = outside.filter((x) => x.level === 'red');
+  if (red.length) return set(a, 'red', red.map((x) => x.text).join(' · '), { action: red[0].action || null });
+  const amber = outside.filter((x) => x.level === 'amber');
+  if (amber.length) return set(a, 'amber', amber.map((x) => x.text).join(' · '), { action: amber[0].action || null });
+  return set(a, 'green', 'Watching - last check ' + when(w.last_run_at, ctx.now) +
+    (w.open.length ? ', ' + pl(w.open.length, 'problem') + ' on this page' : ', nothing wrong'));
+}
+
+function managerAgent(ctx) {
+  const a = agent('manager', 'Manager (daily report)',
+    "Texts you a short report every morning at 09:00: yesterday's posts, what is booked, what waits for your review, any problems", 'growth/fleet');
+  const w = watchdogStatus();
+  if (!w.enabled) return set(a, 'grey', 'Off - it runs on the server only');
+  if (w.brief && w.brief.at) {
+    a.last_run = w.brief.at;
+    a.details.push(w.brief.text);
+  }
+  if (!w.texts_ready) {
+    return set(a, 'amber', 'Cannot text you - the SMS settings are missing on the server',
+      { action: 'Add UBILL_API_KEY and OWNER_NOTIFY_PHONE to the server .env' });
+  }
+  if (w.brief && w.brief.at) return set(a, 'green', 'Last report ' + when(w.brief.at, ctx.now) + ' - the next one tomorrow 09:00');
+  return set(a, 'green', 'The first report goes out at the next 09:00 check');
+}
+
 // ---------- the report ----------
 
 let cache = { at: 0, report: null };
@@ -650,6 +740,10 @@ async function build() {
 
   const run = (id, name, does, link, fn) => safe(() => fn(ctx), id, name, does, link);
   const phases = [
+    { id: 'oversight', number: 0, name: 'Oversight', agents: [
+      await run('auditor', 'Auditor (watchdog)', '', 'growth/fleet', auditorAgent),
+      await run('manager', 'Manager (daily report)', '', 'growth/fleet', managerAgent)
+    ] },
     { id: 'foundation', number: 1, name: 'Foundation', agents: [
       await run('server', 'Server', '', 'settings/system', serverAgent),
       await run('switch', 'Master switch', '', 'dashboard/overview', switchAgent),
@@ -663,6 +757,7 @@ async function build() {
     ] },
     { id: 'production', number: 3, name: 'Production', agents: [
       await run('autopilot', 'Autopilot', '', 'media/library', autopilotAgent),
+      await run('reposts', 'Reposts', '', 'media/publish', repostsAgent),
       await run('worker', 'PC render worker', '', 'media/renders', workerAgent),
       await run('montages', 'Montages', '', 'media/library', montagesAgent),
       await run('ytcut', "YouTube's own cut", '', 'media/publish', youtubeCutAgent),

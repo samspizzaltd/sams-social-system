@@ -26,6 +26,12 @@ const DEFAULTS = {
   publish_slots: '09:30-10:00,12:45-13:00,16:00-19:00',
   sound_mode: 'rotate', // rotate = circulate the library's sounds; own = keep each video's sound
   autoprep_buffer: '5', // prepared videos allowed to wait for review at once
+  // Reposts (services/reposts.js, owner 2026-12-09): with no new videos, past
+  // posts that did well go back into review for every platform.
+  reposts_enabled: 'true',
+  repost_gap_days: '21', // a video comes back at the earliest this many days after it last went out
+  repost_buffer: '3', // reposts waiting for the owner's review at once
+  repost_per_day: 'auto', // auto = videos that did well / gap days (1 to one per posting window), or a number
   // How approved TikTok posts go out while TikTok has not audited the app
   // (services/publicRoute.js): 'wait' = they wait; 'drafts' = they land in
   // the owner's TikTok drafts and he posts them from the TikTok app.

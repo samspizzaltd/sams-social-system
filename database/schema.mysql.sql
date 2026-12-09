@@ -322,3 +322,10 @@ ALTER TABLE media_prep ADD COLUMN montage_id INT NULL;
 -- that video. NULL = YouTube gets the main edit.
 ALTER TABLE media_prep ADD COLUMN yt_render_job_id INT NULL;
 ALTER TABLE media_prep ADD COLUMN yt_output_media_id INT NULL;
+
+-- 2026-12-09: reposts (services/reposts.js; owner: "Once you are out of
+-- material and looking for me to add new material, circulate what you have
+-- posted in the past, choose the ones that made good interactions and repost
+-- them to all social media platforms accordingly"). repost_of = the published
+-- post (publish_queue.id) this row posts again. NULL = a new post.
+ALTER TABLE publish_queue ADD COLUMN repost_of INT NULL;
