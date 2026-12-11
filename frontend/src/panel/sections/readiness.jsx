@@ -11,6 +11,7 @@ const STATUS = {
   progress: { cls: 'mute', label: 'Not yet' },
   invite: { cls: 'warn', label: 'By invitation' },
   joined: { cls: 'warn', label: 'Joined - check payouts' },
+  earning: { cls: 'ok', label: 'Earning - payouts set up' },
   closed: { cls: 'err', label: "Not open to Sam's" }
 };
 
