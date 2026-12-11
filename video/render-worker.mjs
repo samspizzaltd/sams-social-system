@@ -17,6 +17,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -663,19 +664,75 @@ async function processQueue() {
   return jobs.length;
 }
 
-await login();
-await requeueStale().catch((e) => console.warn('[worker] stale check: ' + e.message));
-if (WATCH) {
-  console.log('[worker] watching queue (30s poll, Ctrl+C to stop)');
-  for (;;) {
-    try {
-      await processQueue();
-    } catch (err) {
-      console.error('[worker] ' + err.message);
-      if (/HTTP 401/.test(err.message)) await login().catch(() => {});
-    }
-    await new Promise((r) => setTimeout(r, 30000));
-  }
-} else {
-  await processQueue();
+// One worker at a time: two would take the same queued jobs and edit and post
+// them twice. Since 12 Dec 2026 the worker also starts by itself when the owner
+// signs in to Windows (install-autostart.ps1), so a copy started by hand must
+// stop. A tiny local server on a fixed port is the lock: Windows frees the port
+// the moment this process ends, even after a crash. A second copy finds the
+// port taken, hears the greeting and stops with exit code 3, which
+// START_WORKER.bat reads as "already running".
+const LOCK_PORT = Number(process.env.WORKER_LOCK_PORT || 47821);
+const LOCK_HELLO = 'sams-video-worker';
+
+function takeLock() {
+  return new Promise((resolve) => {
+    const srv = net.createServer((sock) => sock.end(LOCK_HELLO + ' ' + process.pid + '\n'));
+    srv.once('error', (err) => resolve({ err }));
+    srv.listen(LOCK_PORT, '127.0.0.1', () => {
+      srv.unref(); // the lock alone must not keep the process running
+      resolve({ srv });
+    });
+  });
 }
+
+function askLock() {
+  return new Promise((resolve) => {
+    const sock = net.connect(LOCK_PORT, '127.0.0.1');
+    let got = '';
+    const done = (v) => { sock.destroy(); resolve(v); };
+    sock.setTimeout(3000, () => done(null));
+    sock.on('data', (d) => { got += d; if (got.includes('\n')) done(got.trim()); });
+    sock.on('error', () => done(null));
+    sock.on('end', () => done(got.trim() || null));
+  });
+}
+
+async function oneWorkerOnly() {
+  const r = await takeLock();
+  if (r.srv) return true;
+  if (r.err && r.err.code === 'EADDRINUSE') {
+    const hello = await askLock();
+    if (hello && hello.startsWith(LOCK_HELLO)) {
+      console.log('[worker] another video worker is already running on this PC (pid ' + hello.split(' ')[1] + ') - this one stops');
+      return false;
+    }
+  }
+  // Some other program holds the port, or Windows refused it: work without the lock.
+  console.warn('[worker] could not take the one-worker lock on port ' + LOCK_PORT + ' (' + ((r.err && r.err.code) || 'unknown') + ') - starting anyway');
+  return true;
+}
+
+async function main() {
+  if (!(await oneWorkerOnly())) {
+    process.exitCode = 3;
+    return;
+  }
+  await login();
+  await requeueStale().catch((e) => console.warn('[worker] stale check: ' + e.message));
+  if (WATCH) {
+    console.log('[worker] watching queue (30s poll, Ctrl+C to stop)');
+    for (;;) {
+      try {
+        await processQueue();
+      } catch (err) {
+        console.error('[worker] ' + err.message);
+        if (/HTTP 401/.test(err.message)) await login().catch(() => {});
+      }
+      await new Promise((r) => setTimeout(r, 30000));
+    }
+  } else {
+    await processQueue();
+  }
+}
+
+await main();
