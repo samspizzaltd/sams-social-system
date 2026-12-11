@@ -10,6 +10,7 @@ const STATUS = {
   check: { cls: 'ok', label: 'Bar met - confirm in the app' },
   progress: { cls: 'mute', label: 'Not yet' },
   invite: { cls: 'warn', label: 'By invitation' },
+  joined: { cls: 'warn', label: 'Joined - check payouts' },
   closed: { cls: 'err', label: "Not open to Sam's" }
 };
 
@@ -137,7 +138,9 @@ export function MoneyAlert({ metrics, goTo }) {
           <li key={r.alertKey}>
             {r.status === 'invite'
               ? <><strong>{r.platform}</strong> pays only by invitation. Register interest in {r.where}.</>
-              : <><strong>{r.platform} {r.program}</strong>: every bar the system can see is reached. Confirm in {r.where}.</>}
+              : r.status === 'joined'
+                ? <><strong>{r.platform}</strong> already pays Sam&apos;s Page for views. The money reaches you only once the payout account is added in {r.where}.</>
+                : <><strong>{r.platform} {r.program}</strong>: every bar the system can see is reached. Confirm in {r.where}.</>}
           </li>
         ))}
       </ul>

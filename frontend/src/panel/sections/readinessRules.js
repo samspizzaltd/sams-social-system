@@ -59,17 +59,24 @@ export function readiness(metrics, nowMs) {
 
   // ---------- Facebook ----------
   const fb = followers(metrics, 'facebook_page');
+  // Sam's Page is already IN the program (Meta Business Suite, 12 Dec 2026) -
+  // it was never invite-only for Sam's. Money reaches the owner only through
+  // the payout account set up there. (Account figures stay out of this public repo.)
   rows.push({
     id: 'fb_content',
     platform: 'Facebook',
-    program: 'Content Monetization (ads on reels and videos)',
-    status: 'invite',
+    program: 'Content Monetization (pays for views on reels, videos and posts)',
+    status: 'joined',
     bars: [bar('Page followers', fb, null, { note: 'Meta publishes no follower or minutes bar for it' })],
-    missing: ['An invitation from Meta'],
-    action: 'Register interest: Facebook app, Professional dashboard, Monetization tab. Meta lists there anything that is still missing.',
-    where: 'Facebook app → Professional dashboard → Monetization',
+    missing: [
+      'A payout account, while Business Suite shows "You can\'t get paid": until it is added Meta keeps the money',
+      'Stars: Meta switches Stars off and forfeits its earnings when no payout account is added within 6 months'
+    ],
+    action: 'Meta Business Suite → Sam\'s Pizza ltd → Monetization → "You can\'t get paid" → Set up: add the payout account (bank details and anything else Meta lists). Earnings: Insights → Earnings.',
+    note: "Sam's Page is already in the program (checked in Business Suite on 12 Dec 2026).",
+    where: 'Meta Business Suite → Monetization',
     source: 'https://creators.facebook.com/tools/facebook-content-monetization',
-    alertKey: 'fb_content:invite'
+    alertKey: 'fb_content:payout'
   });
 
   // ---------- Instagram ----------
