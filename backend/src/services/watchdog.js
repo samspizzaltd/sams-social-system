@@ -41,7 +41,9 @@ const SEND_RETRY_MS = 30 * MIN;
 const POSTING_STALE_MS = 26 * HOUR;
 const BACKUP_STALE_MS = 30 * HOUR;
 const GITHUB_EVERY_MS = HOUR;
-const GITHUB_STALE_MS = 3 * HOUR;
+// The outside watcher is booked every 30 minutes, but GitHub starts scheduled
+// jobs late or skips them when it is busy: in Dec 2026 it ran every 13-17 hours.
+const GITHUB_LATE_MS = 2 * DAY;
 const TEXT_MAX = 600; // about 4 texts' worth; the rest is on the Agent Fleet page
 
 // Amber lights worth a text: left alone, each of them stops posts.
@@ -172,7 +174,8 @@ function freshState() {
     lastFindings: [],
     texts: { day: null, count: 0, last: null, retryAt: 0 },
     brief: { day: null, at: null, text: null },
-    github: { checkedAt: 0, issue: null, lastRunAt: null, note: null }
+    // setUp null = not checked yet; workflowState is GitHub's own word ('active', 'disabled_inactivity', ...)
+    github: { checkedAt: 0, setUp: null, workflowState: null, lastRunAt: null, lastConclusion: null, error: null }
   };
 }
 let state = freshState();
@@ -347,34 +350,75 @@ function checkPortalBackup(found, now) {
   }
 }
 
+// The outside watcher on GitHub. Only a workflow GitHub has switched OFF is
+// worth a text (GitHub does that after 60 days without a commit, and the owner
+// fixes it with one click). GitHub starting it late is not something the owner
+// can fix, so that shows on the Agent Fleet page only, and only after 2 days.
+// (Until 12 Dec a 3-hour rule texted "has stopped - Enable workflow" while the
+// workflow was on and GitHub was merely late.)
 async function checkGithub(found, now) {
   const g = state.github;
-  if (now - (g.checkedAt || 0) >= GITHUB_EVERY_MS) {
+  if (g.setUp === null || now - (g.checkedAt || 0) >= GITHUB_EVERY_MS) {
     g.checkedAt = now;
+    const base = 'https://api.github.com/repos/' + CFG.githubRepo + '/actions/workflows/' + CFG.githubWorkflow;
+    const get = (url) => deps.fetch(url, { signal: AbortSignal.timeout(15e3), headers: { 'User-Agent': 'sams-watchdog/1', Accept: 'application/vnd.github+json' } });
     try {
-      const url = 'https://api.github.com/repos/' + CFG.githubRepo + '/actions/workflows/' + CFG.githubWorkflow + '/runs?per_page=1';
-      const r = await deps.fetch(url, { signal: AbortSignal.timeout(15e3), headers: { 'User-Agent': 'sams-watchdog/1', Accept: 'application/vnd.github+json' } });
+      const r = await get(base);
       if (r.status === 404) {
-        g.issue = null;
-        g.note = 'not set up on GitHub yet';
+        g.setUp = false;
+        g.error = null;
       } else if (r.ok) {
-        const j = await r.json();
-        const run = j && j.workflow_runs && j.workflow_runs[0];
-        const t = run ? Date.parse(run.created_at) : null;
-        g.lastRunAt = t;
-        g.note = run ? 'last run ' + when(t, now) + (run.conclusion ? ' (' + run.conclusion + ')' : '') : 'no runs yet';
-        g.issue = !t || now - t > GITHUB_STALE_MS
-          ? issue('watcher:github', 'amber', 'The outside watcher on GitHub has stopped (' + g.note + ')',
-            'GitHub > sams-social-system > Actions > Outside watcher > Enable workflow', { textAmber: true })
-          : null;
+        const wf = await r.json();
+        g.setUp = true;
+        g.workflowState = (wf && wf.state) || null;
+        g.error = null;
+        const rr = await get(base + '/runs?per_page=1');
+        if (rr.ok) {
+          const j = await rr.json();
+          const run = j && j.workflow_runs && j.workflow_runs[0];
+          const t = run ? Date.parse(run.created_at) : NaN;
+          if (Number.isFinite(t)) {
+            g.lastRunAt = t;
+            g.lastConclusion = run.conclusion || null;
+          }
+        }
       } else {
-        g.note = 'GitHub answered HTTP ' + r.status; // keep the last verdict
+        g.error = 'GitHub answered HTTP ' + r.status; // keep the last verdict
       }
     } catch (err) {
-      g.note = 'GitHub not reachable: ' + clip(err && err.message, 60);
+      g.error = 'GitHub not reachable: ' + clip(err && err.message, 60);
     }
   }
-  if (g.issue) found.push(g.issue);
+  const problem = githubIssue(now);
+  if (problem) found.push(problem);
+}
+
+// Worked out each time from the stored facts, so "today" stays true after midnight.
+function githubIssue(now) {
+  const g = state.github;
+  if (!g.setUp) return null;
+  if (g.workflowState && g.workflowState !== 'active') {
+    return issue('watcher:github', 'amber', 'GitHub has switched the outside watcher off (' + g.workflowState.replace(/_/g, ' ') + ')',
+      'GitHub > sams-social-system > Actions > Outside watcher > Enable workflow', { textAmber: true });
+  }
+  if (!g.lastRunAt) return issue('watcher:github', 'amber', 'GitHub has not started the outside watcher yet - it is switched on', null);
+  if (now - g.lastRunAt > GITHUB_LATE_MS) {
+    return issue('watcher:github', 'amber', 'GitHub has not started the outside watcher for ' + dur(now - g.lastRunAt) +
+      ' (last run ' + when(g.lastRunAt, now) + ') - it is switched on; GitHub starts it late when busy', null);
+  }
+  return null;
+}
+
+function githubNote(now) {
+  const g = state.github;
+  if (g.setUp === false) return 'not set up on GitHub yet';
+  if (g.setUp === null) return g.error || null;
+  const parts = [];
+  if (g.workflowState && g.workflowState !== 'active') parts.push('switched OFF on GitHub (' + g.workflowState.replace(/_/g, ' ') + ')');
+  parts.push(g.lastRunAt ? 'last run ' + when(g.lastRunAt, now) + (g.lastConclusion ? ' (' + g.lastConclusion + ')' : '') : 'no runs yet');
+  if (g.workflowState === 'active') parts.push('GitHub starts it every few hours, not every 30 minutes');
+  if (g.error) parts.push(g.error);
+  return parts.join(' - ');
 }
 
 // ---------- who hears what ----------
@@ -619,7 +663,7 @@ function status() {
     last_text: state.texts.last,
     texts_today: state.texts.day === tbDay(deps.now()) ? state.texts.count : 0,
     brief: state.brief,
-    github: { note: state.github.note, last_run_at: state.github.lastRunAt }
+    github: { note: githubNote(deps.now()), last_run_at: state.github.lastRunAt, state: state.github.workflowState || null }
   };
 }
 
