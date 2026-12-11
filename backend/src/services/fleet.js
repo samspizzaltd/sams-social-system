@@ -363,7 +363,7 @@ async function workerAgent(ctx) {
   const a = agent('worker', 'PC render worker', 'Makes the edits and montages on your PC (video/START_WORKER.bat)', 'media/renders');
   const seenS = num(ctx.ap.worker_last_seen_s);
   const q = await one("SELECT COUNT(*) AS n, UNIX_TIMESTAMP(MIN(created_at)) * 1000 AS oldest FROM render_jobs WHERE status = 'queued'");
-  const r = await one("SELECT COUNT(*) AS n FROM render_jobs WHERE status = 'rendering'");
+  const r = await one("SELECT COUNT(*) AS n, UNIX_TIMESTAMP(MAX(updated_at)) * 1000 AS latest FROM render_jobs WHERE status = 'rendering'");
   const f = await one("SELECT COUNT(*) AS n, MAX(id) AS last_id FROM render_jobs WHERE status = 'failed' AND updated_at > NOW() - INTERVAL 1 DAY");
   const queued = num(q && q.n) || 0;
   const rendering = num(r && r.n) || 0;
@@ -371,13 +371,19 @@ async function workerAgent(ctx) {
   if (queued || rendering) a.details.push(pl(queued, 'job') + ' waiting, ' + rendering + ' in progress');
   if (queued) a.waiting = { n: queued, label: pl(queued, 'job') + ' waiting for the PC' };
   const online = seenS !== null && seenS <= 120;
+  // The worker checks in only between batches. While it works through a batch,
+  // the job it marked 'rendering' in the last 30 minutes shows it is alive.
+  // (12 Dec: mid-batch the light went red "Offline", and red is texted.)
+  const startedAt = num(r && r.latest);
+  const busy = !online && rendering > 0 && startedAt !== null && ctx.now - startedAt <= 30 * MIN;
   if (seenS !== null) a.last_run = ctx.now - seenS * 1000;
-  if (online) {
+  if (online || busy) {
     if (failed) {
       const lf = await one('SELECT template, error FROM render_jobs WHERE id = ?', [f.last_id]);
       return set(a, 'amber', pl(failed, 'job') + ' failed in the last 24 hours' + (lf && lf.error ? ': ' + clip(lf.error, 120) : ''));
     }
-    return set(a, 'green', 'Online - checked in ' + dur(seenS * 1000) + ' ago');
+    return set(a, 'green', online ? 'Online - checked in ' + dur(seenS * 1000) + ' ago'
+      : 'Busy - working on a video it started ' + dur(Math.max(0, ctx.now - startedAt)) + ' ago');
   }
   const oldest = num(q && q.oldest);
   if (queued && oldest && ctx.now - oldest > 10 * MIN) {
@@ -809,4 +815,4 @@ async function report(opts) {
   return r;
 }
 
-module.exports = { report, VERSION, _when: when, _dur: dur, _readVersion: readVersion, _reset: () => { cache = { at: 0, report: null }; } };
+module.exports = { report, VERSION, _when: when, _dur: dur, _readVersion: readVersion, _workerAgent: workerAgent, _reset: () => { cache = { at: 0, report: null }; } };
