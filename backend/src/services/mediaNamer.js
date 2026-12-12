@@ -317,6 +317,7 @@ async function requestMany(scope) {
   const all = scope === 'all';
   const rows = await db.query(
     "SELECT id FROM media WHERE kind IN ('video','rendered','photo','sound')" +
+    " AND (url_path IS NOT NULL OR local_path IS NOT NULL)" + // housekeeping removed the file
     " AND (title_source IS NULL OR title_source <> 'owner')" +
     " AND (ai_status IS NULL OR ai_status NOT IN ('queued','working'))" +
     (all ? '' : " AND (ai_status IS NULL OR ai_status = 'failed')") +
@@ -616,7 +617,7 @@ async function sweep() {
       const from = await since();
       const fresh = from && await db.query(
         "SELECT id FROM media WHERE ai_status IS NULL AND title_source IS NULL AND created_at >= ?" +
-        " AND kind IN ('video','rendered','photo','sound') ORDER BY FIELD(kind,'video','photo','rendered','sound'), id ASC LIMIT 10", [from]
+        " AND kind IN ('video','rendered','photo','sound') AND (url_path IS NOT NULL OR local_path IS NOT NULL) ORDER BY FIELD(kind,'video','photo','rendered','sound'), id ASC LIMIT 10", [from]
       );
       for (const r of fresh || []) await request(r.id);
     }

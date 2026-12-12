@@ -76,7 +76,7 @@ const WATCH = process.argv.includes('--watch');
 // Library (frames, a photo or a sound picture for the namer - 2026-11-12).
 // Fetch = a TikTok video the harvest listed, taken here without TikTok's logo
 // and uploaded like the owner's saved copy (tiktok-fetch.mjs, 2026-12-09).
-const TEMPLATES = new Set(['MenuCard', 'ScriptPromo', 'ReviewQuote', 'Analyze', 'MagicCut', 'Describe', 'Fetch']);
+const TEMPLATES = new Set(['MenuCard', 'ScriptPromo', 'ReviewQuote', 'Analyze', 'MagicCut', 'Describe', 'Fetch', 'Cover']);
 const MEDIA_EXT = /\.(jpe?g|png|webp|gif|mp4|mov|webm|m4a|mp3)$/i;
 const MEDIA_ROOTS = (process.env.MEDIA_ROOTS || 'D:\\Projects\\Sams.ge\\images')
   .split(';').map((r) => path.resolve(r.trim())).filter(Boolean);
@@ -516,6 +516,45 @@ async function describeJob(job, jobId, staged, stagingDir) {
   console.log('[worker] job #' + jobId + ' (Describe) DONE - media #' + mediaId);
 }
 
+// Cover (2026-12-12, backend/src/services/covers.js): a repost's own cover.
+// The server chose a moment away from the frames earlier posts showed; this
+// takes the clearest frame within 0.6 s of it - Remotion's ffmpeg has no
+// thumbnail filter, so "clearest" = the JPEG that compresses least (a blurry
+// crossfade or a dark frame comes out smaller) - and uploads it. Facebook
+// and YouTube get that picture as the cover; Instagram and TikTok its moment.
+async function coverJob(job, jobId, staged, stagingDir) {
+  if (!FFMPEG || !FFPROBE) {
+    throw new Error('ffmpeg/ffprobe not found (expected inside @remotion/compositor-win32-x64-msvc) - run npm install in video/');
+  }
+  const params = parseParams(job);
+  const forId = Number(params.cover_for || (job.media && job.media[0] && job.media[0].id));
+  const want = Math.max(0, Math.round(Number(params.cover_ms) || 0));
+  if (!staged.length) throw new Error('Cover: the video could not be staged');
+  const file = path.join(HERE, 'public', staged[0]);
+  if (!isVideoFile(file)) throw new Error('Cover: not a video file');
+  const v = probeVideo(file);
+  const lastMs = Math.max(0, Math.round((Number(v.duration) || 0) * 1000) - 100);
+  let best = null;
+  for (const d of [0, -200, 200, -400, 400, -600, 600]) {
+    const t = Math.min(Math.max(0, want + d), lastMs);
+    const out = path.join(stagingDir, 'cover-' + t + '.jpg');
+    if (fs.existsSync(out)) continue; // the same frame (clamped at an end)
+    const r = spawnSync(FFMPEG, ['-v', 'error', '-y', '-ss', (t / 1000).toFixed(3), '-i', file, '-frames:v', '1',
+      '-vf', "scale='if(gt(iw,ih),min(1280,iw),-2)':'if(gt(iw,ih),-2,min(1280,ih))'", '-q:v', '3', out], { encoding: 'utf8' });
+    if (r.status !== 0 || !fs.existsSync(out)) continue;
+    const size = fs.statSync(out).size;
+    if (!best || size > best.size) best = { t, out, size };
+  }
+  if (!best) throw new Error('Cover: no frame could be read near ' + (want / 1000).toFixed(1) + ' s');
+  const form = new FormData();
+  form.append('file', await openAsBlob(best.out, { type: 'image/jpeg' }), 'cover-' + forId + '-' + best.t + '.jpg');
+  form.append('title', 'Repost cover of #' + forId + ' at ' + (best.t / 1000).toFixed(1) + ' s');
+  form.append('kind', 'cover');
+  const up = await apiCall('POST', '/api/media/upload', form);
+  await apiCall('POST', '/api/render-jobs/' + jobId + '/status', { status: 'done', output_media_id: up.id, cover_ms: best.t });
+  console.log('[worker] job #' + jobId + ' (Cover) DONE - media #' + forId + ' at ' + (best.t / 1000).toFixed(1) + ' s -> picture #' + up.id);
+}
+
 // Fetch: one TikTok video the harvest listed. yt-dlp takes TikTok's playback
 // copy (no TikTok logo) from the public post; it is kept in FETCH_DIR and
 // uploaded like the owner's saved copy, which stages it for his review.
@@ -579,9 +618,10 @@ async function renderJob(job) {
   fs.mkdirSync(stagingDir, { recursive: true });
 
   const staged = await stageAssets({ ...job, id: jobId }, stagingDir);
-  if (job.template === 'Analyze' || job.template === 'Describe') {
+  if (job.template === 'Analyze' || job.template === 'Describe' || job.template === 'Cover') {
     try {
       if (job.template === 'Analyze') await analyzeJob(job, jobId, staged, stagingDir);
+      else if (job.template === 'Cover') await coverJob(job, jobId, staged, stagingDir);
       else await describeJob(job, jobId, staged, stagingDir);
     } finally {
       fs.rmSync(stagingDir, { recursive: true, force: true });

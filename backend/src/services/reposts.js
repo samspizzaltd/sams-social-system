@@ -26,6 +26,9 @@ const dayparts = require('./dayparts');
 // - Pace: repost_per_day ('auto' = the videos that did well / the gap, 1 to
 //   one per posting window) - the best videos circulate evenly instead of all
 //   at once. Approved reposts are booked at that pace (nextSlot).
+// - Every repost shows a cover of its own (covers.js, owner 2026-12-12: "always
+//   use a different point in from the video, so when someone is looking at the
+//   main page does not see the same cover photo of the video").
 
 const DAY = 86400e3;
 const EVERY_MS = 10 * 60e3; // the autopilot loop calls every minute; one look per 10 min is plenty
@@ -43,6 +46,7 @@ const deps = {
   exists: (p) => fs.existsSync(p),
   // loaded on use: autopilot.js calls this file from its loop, watchdog.js reads the fleet
   autopilot: () => require('./autopilot'),
+  covers: () => require('./covers'), // a cover of its own for every repost
   tell: (text, opts) => require('./watchdog').note(text, opts),
   log: (msg) => console.log('[reposts] ' + msg)
 };
@@ -204,6 +208,7 @@ async function queueVideo(g, platforms) {
   const main = g.posts.find((x) => x.platform !== 'youtube') || top;
   const made = [];
   const skipped = [];
+  const posted = new Map(); // media id -> [{queueId, platform}]
   for (const platform of platforms) {
     const own = (g.best[platform] && g.best[platform].post) || latest(platform);
     let mediaId;
@@ -234,8 +239,21 @@ async function queueVideo(g, platforms) {
       "INSERT INTO publish_queue (platform, media_id, caption, status, post_options, prep_media_id, repost_of) VALUES (?,?,?,'pending_review',?,?,?)",
       [platform, mediaId, String(caption).slice(0, CAPTION_LIMIT[platform]), options ? JSON.stringify(options) : null, g.prep || null, of]
     );
-    if (r && r.insertId) made.push(platform);
-    else skipped.push(platform + ': the database refused it');
+    if (r && r.insertId) {
+      made.push(platform);
+      posted.set(mediaId, (posted.get(mediaId) || []).concat([{ queueId: r.insertId, platform }]));
+    } else skipped.push(platform + ': the database refused it');
+  }
+  // A cover moment of its own for each video file: not the first frame (what
+  // the earlier post showed), not a moment an earlier repost showed.
+  for (const [mediaId, list] of posted) {
+    try {
+      const m = ((await rows('SELECT url_path, filename FROM media WHERE id = ?', [mediaId])) || [])[0];
+      const at = m ? await deps.covers().momentFor(Object.assign({ id: mediaId }, m)) : null;
+      if (at !== null && at !== undefined) await deps.covers().remember(mediaId, at, list);
+    } catch (err) {
+      deps.log('#' + g.key + ': no cover chosen for media #' + mediaId + ' - ' + err.message);
+    }
   }
   return { platforms: made, skipped };
 }
@@ -376,6 +394,7 @@ async function status() {
 
 module.exports = {
   tick, nextSlot, status, EVERY_MS,
+  loadPosts, rank, // housekeeping.js keeps the files of the posts that did best
   _deps: deps, _rank: rank, _perDayOf: perDayOf, _settings: settings, _textFor: textFor, _shortTitle: shortTitle,
   _reset: () => { state.lastRunAt = 0; state.busy = false; state.last = null; }
 };

@@ -196,9 +196,39 @@ function RepostNote({ rows }) {
           ))}
         </div>
       )}
+      <CoverNote rows={rows} />
       <div className="cp-muted" style={{ marginTop: 4 }}>New videos you upload to the Media Library always come first.</div>
     </div>
   );
+}
+
+// A repost's own cover (backend services/covers.js): a moment of the video
+// the earlier posts did not show, so the profile page does not show the same
+// picture twice. Instagram and TikTok take the moment, Facebook and YouTube
+// the picture the PC cut out of the video.
+function CoverNote({ rows }) {
+  const withCover = rows.filter((q) => q.cover && q.cover.cover_ms !== null && q.cover.cover_ms !== undefined);
+  if (!withCover.length) return null;
+  const c = withCover[0].cover;
+  const results = withCover.filter((q) => q.cover.result && (q.platform === 'facebook_page' || q.platform === 'youtube'))
+    .map((q) => (PLATFORM_NAME[q.platform] || q.platform) + ': ' + q.cover.result);
+  return (
+    <div style={{ marginTop: 6, display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+      {c.image_url && <img src={API_BASE + c.image_url} alt="cover" style={{ height: 96, borderRadius: 6, border: '1px solid var(--cp-border, #ddd)' }} />}
+      <div>
+        <strong>🖼 New cover:</strong> the frame at {c.at} of the video - not the first frame the earlier post showed,
+        so the profile page does not show the same picture twice.
+        {!c.image_url && <span className="cp-muted"> (the PC is cutting the picture out of the video)</span>}
+        {results.length > 0 && <div className="cp-muted">{results.join(' | ')}</div>}
+      </div>
+    </div>
+  );
+}
+
+// Where a card's video preview starts: a repost at its cover moment.
+function coverStart(rows) {
+  const q = rows.find((r) => r.cover && Number(r.cover.cover_ms) > 0);
+  return q ? '#t=' + (Number(q.cover.cover_ms) / 1000).toFixed(1) : '';
 }
 
 // The Instagram trending sound of one Instagram post (Content Studio →
@@ -1252,7 +1282,9 @@ export function PublishQueue() {
                 <div className="cp-video-group">
                   <div>
                     {g.url_path ? (
-                      <video controls preload="metadata" className="cp-review-video" src={API_BASE + g.url_path} />
+                      <video controls preload="metadata" className="cp-review-video" src={API_BASE + g.url_path + coverStart(g.rows)} />
+                    ) : g.rows.every((q) => q.status === 'published' || q.status === 'dropped') ? (
+                      <span className="cp-muted">removed from the server to save space - the posts stay live on the platforms</span>
                     ) : <span className="cp-muted">video file missing on the server</span>}
                   </div>
                   <div>

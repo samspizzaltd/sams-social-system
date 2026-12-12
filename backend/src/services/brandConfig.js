@@ -32,6 +32,13 @@ const DEFAULTS = {
   repost_gap_days: '21', // a video comes back at the earliest this many days after it last went out
   repost_buffer: '3', // reposts waiting for the owner's review at once
   repost_per_day: 'auto', // auto = videos that did well / gap days (1 to one per posting window), or a number
+  // Storage housekeeping (services/housekeeping.js, owner 2026-12-12): dropped
+  // edits and older versions go; posted videos keep their files only among
+  // the best keep_top, and within posted_mb so the shared account never fills.
+  housekeeping_enabled: 'true',
+  housekeeping_keep_top: '120',
+  housekeeping_grace_days: '14', // a video out less than this keeps its files while its numbers come in
+  housekeeping_posted_mb: '1000',
   // How approved TikTok posts go out while TikTok has not audited the app
   // (services/publicRoute.js): 'wait' = they wait; 'drafts' = they land in
   // the owner's TikTok drafts and he posts them from the TikTok app.

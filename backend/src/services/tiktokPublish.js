@@ -167,23 +167,30 @@ async function startPost(filename, caption, options, persistId) {
 
   // Init. A publish_id with no uploaded bytes never publishes, so every
   // failure up to here - thrown, garbled, rejected - is plainly retryable.
+  // A repost's own cover (covers.js): the frame at cover_ms.
+  const coverMs = Number.isFinite(Number(opts.cover_ms)) && Number(opts.cover_ms) > 0 ? Math.round(Number(opts.cover_ms)) : null;
+  const initCall = (withCover) => apiPost(acc.access_token, '/post/publish/video/init/', {
+    post_info: Object.assign({
+      title: String(caption || '').slice(0, 2200),
+      privacy_level: privacy,
+      disable_comment: !!opts.disable_comment,
+      disable_duet: !!opts.disable_duet,
+      disable_stitch: !!opts.disable_stitch
+    }, withCover ? { video_cover_timestamp_ms: coverMs } : {}),
+    source_info: {
+      source: 'FILE_UPLOAD',
+      video_size: size,
+      chunk_size: size,
+      total_chunk_count: 1
+    }
+  });
   let init;
   try {
-    init = await apiPost(acc.access_token, '/post/publish/video/init/', {
-      post_info: {
-        title: String(caption || '').slice(0, 2200),
-        privacy_level: privacy,
-        disable_comment: !!opts.disable_comment,
-        disable_duet: !!opts.disable_duet,
-        disable_stitch: !!opts.disable_stitch
-      },
-      source_info: {
-        source: 'FILE_UPLOAD',
-        video_size: size,
-        chunk_size: size,
-        total_chunk_count: 1
-      }
-    });
+    init = await initCall(coverMs !== null);
+    // Refused over the cover field itself (nothing uploaded yet): once more without it.
+    if (coverMs !== null && (!init.data || !init.data.publish_id) && init.error && /cover|invalid_param/i.test(String(init.error.code) + ' ' + String(init.error.message))) {
+      init = await initCall(false);
+    }
   } catch (err) {
     return { ok: false, error: 'init failed: ' + err.message };
   }

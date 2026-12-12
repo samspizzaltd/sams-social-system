@@ -894,6 +894,7 @@ async function onYouTubeCut(p, jobId, status, outputMediaId, error) {
   if (status === 'done' && Number.isInteger(out) && out > 0) {
     const upd = await db.query('UPDATE media_prep SET yt_output_media_id = ? WHERE media_id = ? AND yt_render_job_id = ?', [out, p.media_id, jobId]);
     if (!upd || !upd.affectedRows) return;
+    require('./housekeeping').soon(); // its older YouTube cut goes (housekeeping.js)
     if (p.status === 'staged' && p.output_media_id) {
       await stage(Object.assign({}, p, { yt_output_media_id: out }), Number(p.output_media_id), { only: ['youtube'] });
     }
@@ -956,6 +957,8 @@ async function onJobStatus(jobId, status, outputMediaId, error) {
     );
     if (!claim || !claim.affectedRows) return;
     await stage(rows[0], out);
+    // A finished (re)make: older versions of this video go (housekeeping.js).
+    require('./housekeeping').soon();
   } catch (err) {
     state.lastError = 'job hook: ' + err.message;
     console.warn('[autopilot] job hook failed: ' + err.message);

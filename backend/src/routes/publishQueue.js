@@ -8,6 +8,7 @@ const dayparts = require('../services/dayparts');
 const publicRoute = require('../services/publicRoute');
 const trendSounds = require('../services/trendSounds');
 const reposts = require('../services/reposts');
+const covers = require('../services/covers');
 
 // The publish review queue: the ONLY path content takes to the real accounts.
 // Staging is harmless; a row goes public only after the owner clicks Approve
@@ -77,6 +78,10 @@ router.get('/publish-queue', async (req, res) => {
     const byId = new Map((orig || []).map((o) => [Number(o.id), o]));
     for (const q of rows) if (q.repost_of) q.repost = byId.get(Number(q.repost_of)) || { id: Number(q.repost_of) };
   }
+  // A repost's own cover (services/covers.js): which moment, its picture,
+  // what the platform did with it. Nothing breaks if that table is missing.
+  const coverOf = await covers.forPosts(rows.filter((q) => q.repost_of).map((q) => q.id));
+  for (const q of rows) if (coverOf.has(Number(q.id))) q.cover = coverOf.get(Number(q.id));
   const routes = await publicRoute.routes();
   for (const q of rows) {
     // Why an approved post is not going out (see services/publicRoute.js)

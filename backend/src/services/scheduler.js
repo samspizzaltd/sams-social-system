@@ -3,6 +3,7 @@ const brandConfig = require('./brandConfig');
 const metaPublish = require('./metaPublish');
 const tiktokPublish = require('./tiktokPublish');
 const tiktokBusiness = require('./tiktokBusiness');
+const covers = require('./covers');
 const youtubePublish = require('./youtubePublish');
 const autopilot = require('./autopilot');
 const dayparts = require('./dayparts');
@@ -202,6 +203,10 @@ async function processClaimedRow(row, routes) {
 
   // Phase 1: no container yet -> create it, record it, return (poll next tick).
   if (!row.creation_id) {
+    // A repost's own cover moment (covers.js): Instagram and TikTok take it
+    // with the upload. Kept outside post_options, which approving rewrites.
+    const cover = await covers.forPost(row.id);
+    if (cover) postOptions = Object.assign({}, postOptions || {}, { cover_ms: cover.cover_ms });
     // TikTok on the drafts route (publicRoute.js): the video goes to the
     // owner's TikTok drafts and he posts it from the TikTok app.
     const tiktokDrafts = row.platform === 'tiktok' && routes && routes.tiktok === 'drafts';
@@ -351,6 +356,9 @@ async function processClaimedRow(row, routes) {
   }
 
   await markPublished(row, result);
+  // Facebook and YouTube take a repost's cover only as a picture, once the
+  // post exists (covers.js). Never awaited: the post is out either way.
+  covers.afterPublish(row, result).catch(() => {});
 }
 
 // Posts sitting in the owner's TikTok drafts: TikTok reports PUBLISH_COMPLETE

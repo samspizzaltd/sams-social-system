@@ -31,6 +31,9 @@ async function igCreateContainer(videoUrl, caption, options) {
   if (!ig) return { ok: false, error: 'Instagram not connected' };
   const audio = options && options.ig_audio && options.ig_audio.audio_id ? options.ig_audio : null;
   const vol = (v, d) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(100, Math.max(1, n)) : d; };
+  // A repost's own cover (covers.js): the frame at cover_ms, in milliseconds.
+  const coverMs = options && Number.isFinite(Number(options.cover_ms)) && Number(options.cover_ms) > 0 ? Math.round(Number(options.cover_ms)) : null;
+  let withCover = coverMs !== null;
   const create = async (withAudio) => {
     try {
       const params = new URLSearchParams({
@@ -39,6 +42,7 @@ async function igCreateContainer(videoUrl, caption, options) {
         caption: String(caption || '').slice(0, 2200),
         access_token: ig.access_token
       });
+      if (withCover) params.set('thumb_offset', String(coverMs));
       if (withAudio) {
         params.set('audio_configuration', JSON.stringify({
           audio_id: String(audio.audio_id),
@@ -58,7 +62,15 @@ async function igCreateContainer(videoUrl, caption, options) {
       return { ok: false, transient: true, error: err.message };
     }
   };
-  const first = await create(!!audio);
+  let first = await create(!!audio);
+  let coverNote = null;
+  if (!first.ok && !first.transient && withCover && /thumb/i.test(String(first.error))) {
+    // Refused over the cover moment itself: the post goes with Instagram's own cover.
+    withCover = false;
+    coverNote = 'Instagram refused the chosen cover moment (' + String(first.error).slice(0, 120) + ') - posted with its own cover';
+    first = await create(!!audio);
+  }
+  if (first.ok && coverNote) first = { ...first, uploadWarning: coverNote };
   // A passing failure is tried again later WITH the owner's sound - never a
   // reason to post without it.
   if (first.ok || !audio || audio.fallback === false || first.transient) return first;
@@ -223,4 +235,25 @@ async function pageTryPublish(videoId, caption) {
   return { ok: true, done: true, mediaId: videoId, permalink: 'https://www.facebook.com/reel/' + videoId };
 }
 
-module.exports = { account, igCreateContainer, igTryPublish, pageStartReel, pageTryPublish };
+// A repost's cover picture (covers.js) on a published Facebook reel: the Page
+// video's custom thumbnail. Best effort - the reel is out either way.
+async function pageSetThumbnail(videoId, imagePath) {
+  const page = await account('facebook_page');
+  if (!page) return { ok: false, error: 'Facebook Page not connected' };
+  try {
+    const form = new FormData();
+    form.append('access_token', page.access_token);
+    form.append('is_preferred', 'true');
+    form.append('source', await fs.openAsBlob(imagePath, { type: 'image/jpeg' }), 'cover.jpg');
+    const r = await fetch(GRAPH + '/' + encodeURIComponent(String(videoId)) + '/thumbnails', {
+      method: 'POST', body: form, signal: AbortSignal.timeout(60 * 1000)
+    });
+    const j = await r.json().catch(() => ({}));
+    if (j.error) return { ok: false, error: j.error.message || 'refused' };
+    return j.success === true || j.id ? { ok: true } : { ok: false, error: 'HTTP ' + r.status + ' with no answer' };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+module.exports = { account, igCreateContainer, igTryPublish, pageStartReel, pageTryPublish, pageSetThumbnail };

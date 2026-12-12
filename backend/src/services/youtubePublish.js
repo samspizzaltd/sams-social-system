@@ -478,7 +478,30 @@ async function tryFinish(sessionUrl, filename) {
   return { ok: false, error: 'status check returned HTTP ' + r.status };
 }
 
+// A repost's cover picture (covers.js) on a published video: thumbnails.set.
+// YouTube allows it only on channels with custom thumbnails switched on
+// (phone-verified) - a refusal is reported, never retried. Best effort.
+async function setThumbnail(videoId, imagePath) {
+  const acc = await account();
+  if (!acc) return { ok: false, error: 'YouTube not connected' };
+  try {
+    const body = fs.readFileSync(imagePath);
+    if (body.length > 2 * 1024 * 1024) return { ok: false, error: 'the cover picture is over YouTube\'s 2 MB limit' };
+    const r = await fetch('https://www.googleapis.com/upload/youtube/v3/thumbnails/set?uploadType=media&videoId=' + encodeURIComponent(String(videoId)), {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + acc.access_token, 'Content-Type': 'image/jpeg' },
+      body,
+      signal: AbortSignal.timeout(60 * 1000)
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return { ok: false, error: (j.error && j.error.message) || 'HTTP ' + r.status };
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
 module.exports = {
-  account, appAudited, channelInfo, stats, listUploads, startPost, tryFinish, dailyCheck, revokeAndDelete, PRIVACY,
+  account, appAudited, channelInfo, stats, listUploads, startPost, tryFinish, dailyCheck, revokeAndDelete, PRIVACY, setThumbnail,
   _resetDailyCheck: () => { lastDailyCheck = 0; } // tests only
 };

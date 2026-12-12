@@ -329,3 +329,33 @@ ALTER TABLE media_prep ADD COLUMN yt_output_media_id INT NULL;
 -- them to all social media platforms accordingly"). repost_of = the published
 -- post (publish_queue.id) this row posts again. NULL = a new post.
 ALTER TABLE publish_queue ADD COLUMN repost_of INT NULL;
+
+-- 2026-12-12: storage housekeeping (services/housekeeping.js; owner: "keep the
+-- media files intact ... also the scheduled for publishing and published, but
+-- remove all dropped ones ... when a redo is finished, remove and delete the
+-- older version automatically ... keep only 120 of the top performing
+-- videos"). Only rendered edits are ever removed: the file goes, the row stays
+-- (the post history keeps its name) with url_path/filename NULL, size_bytes 0,
+-- purged_bytes = the size it had, purge_reason = why.
+ALTER TABLE media ADD COLUMN purged_at DATETIME NULL;
+ALTER TABLE media ADD COLUMN purge_reason VARCHAR(200) NULL;
+ALTER TABLE media ADD COLUMN purged_bytes BIGINT NULL;
+
+-- 2026-12-12: repost covers (services/covers.js; owner: "when reposting a best
+-- performing content, always use a different point in from the video, so when
+-- someone is looking at the main page does not see the same cover photo of the
+-- video"). One row per repost post: the moment of the video its cover shows,
+-- the PC worker's picture of that frame (Facebook and YouTube take only a
+-- picture) and what the platform did with it.
+CREATE TABLE IF NOT EXISTS post_covers (
+  queue_id       INT PRIMARY KEY,
+  media_id       INT NOT NULL,
+  cover_ms       INT NOT NULL,
+  job_id         INT NULL,
+  image_media_id INT NULL,
+  result         VARCHAR(300) NULL,
+  created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_post_covers_media (media_id),
+  INDEX idx_post_covers_job (job_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

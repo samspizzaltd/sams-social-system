@@ -15,6 +15,7 @@ const publicRoute = require('./publicRoute');
 const tiktokBusiness = require('./tiktokBusiness');
 const metrics = require('./metrics');
 const reposts = require('./reposts');
+const housekeeping = require('./housekeeping');
 
 // Agent Fleet status lights (owner 2026-12-03: "start with the status lights").
 // One light per working part of the system, grouped by phase. Plain checks on
@@ -323,6 +324,48 @@ async function autopilotAgent(ctx) {
     return set(a, 'green', 'Working - ' + pl(waiting, 'video') + ' in line');
   }
   return set(a, 'green', 'Idle - no new videos in the Library');
+}
+
+// Storage clean-up (housekeeping.js, owner 2026-12-12). The hosting account
+// is 3,000 MB shared with the website, the portal and email; the media folder
+// is the part that grows. Red (texted by the watchdog) only when it nears the
+// whole account.
+const STORAGE_AMBER_MB = 1800;
+const STORAGE_RED_MB = 2200;
+async function storageAgent(ctx) {
+  const a = agent('storage', 'Storage clean-up',
+    'Keeps the shared hosting account from filling up: removes dropped edits and older versions, and keeps files only for the best posted videos', 'media/library');
+  const h = await housekeeping.light();
+  if (!h.stored) return set(a, 'amber', 'Could not read the database');
+  const MBYTES = 1048576;
+  const mbOf = (b) => Math.round((Number(b) || 0) / MBYTES);
+  const total = h.stored.reduce((sum, r) => sum + (Number(r.bytes) || 0), 0);
+  const label = { rendered: 'edits', video: 'Library videos', sound: 'sounds', photo: 'photos', cover: 'cover pictures' };
+  a.details.push('On the server: ' + fmt(mbOf(total)) + ' MB of media (' +
+    h.stored.slice().sort((x, y) => Number(y.bytes) - Number(x.bytes)).map((r) => (label[r.kind] || r.kind) + ' ' + fmt(mbOf(r.bytes)) + ' MB').join(', ') +
+    ') - the hosting account holds 3,000 MB with the website, the portal and email');
+  const s = h.settings;
+  a.details.push('Dropped edits and older versions go; posted videos keep their files only among the best ' + s.keepTop +
+    ', within ' + fmt(s.postedMb) + ' MB (a video out less than ' + s.graceDays + ' days keeps them) - the posts stay live on the platforms, and the PC keeps a copy of every edit');
+  if (h.removed && h.removed.files) a.details.push('Removed so far: ' + pl(h.removed.files, 'file') + ' (' + fmt(mbOf(h.removed.bytes)) + ' MB)');
+  const last = h.last;
+  if (last && last.at) {
+    a.last_run = last.at;
+    a.details.push('Last look ' + when(last.at, ctx.now) + ': ' +
+      (last.removed ? 'removed ' + pl(last.removed, 'file') + ' (' + fmt(last.mb) + ' MB)' : clip(last.why || 'nothing to remove', 120)));
+  }
+  if (mbOf(total) >= STORAGE_RED_MB) {
+    return set(a, 'red', 'The media folder holds ' + fmt(mbOf(total)) + ' MB - the 3,000 MB hosting account is nearly full',
+      { action: 'Delete Library videos you no longer need, or lower housekeeping_posted_mb (Settings)' });
+  }
+  if (!s.on) return set(a, 'grey', 'Switched off - nothing is removed (setting housekeeping_enabled)');
+  if (last && /^failed/.test(String(last.why || ''))) return set(a, 'amber', 'The last look failed: ' + clip(last.why, 120));
+  if (mbOf(total) >= STORAGE_AMBER_MB) {
+    return set(a, 'amber', 'The media folder holds ' + fmt(mbOf(total)) + ' MB - the hosting account is getting full',
+      { action: 'Delete Library videos you no longer need, or lower housekeeping_posted_mb (Settings)' });
+  }
+  if (!last) return set(a, 'green', 'First look an hour after a restart, then every 6 hours - ' + fmt(mbOf(total)) + ' MB of media on the server');
+  return set(a, 'green', 'Working - ' + fmt(mbOf(total)) + ' MB of media on the server');
 }
 
 async function repostsAgent(ctx) {
@@ -753,7 +796,8 @@ async function build() {
     { id: 'foundation', number: 1, name: 'Foundation', agents: [
       await run('server', 'Server', '', 'settings/system', serverAgent),
       await run('switch', 'Master switch', '', 'dashboard/overview', switchAgent),
-      await run('claude', 'Claude (writer)', '', 'settings/system', claudeAgent)
+      await run('claude', 'Claude (writer)', '', 'settings/system', claudeAgent),
+      await run('storage', 'Storage clean-up', '', 'media/library', storageAgent)
     ] },
     { id: 'intelligence', number: 2, name: 'Intelligence', agents: [
       await run('trends', 'Trending sounds + Fairouz watch', '', 'content/sounds', trendsAgent),

@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const db = require('../database/db');
 const autopilot = require('../services/autopilot');
 const mediaNamer = require('../services/mediaNamer');
+const covers = require('../services/covers');
 
 const router = express.Router();
 
@@ -39,7 +40,9 @@ try {
   console.warn('[media] multer not installed - uploads disabled');
 }
 
-const KINDS = ['photo', 'video', 'rendered', 'sound'];
+// 'cover' = a repost's cover picture the PC worker cut out of the video
+// (services/covers.js) - not shown in the Library.
+const KINDS = ['photo', 'video', 'rendered', 'sound', 'cover'];
 
 function kindFromMime(mime) {
   if (mime && mime.startsWith('audio/')) return 'sound';
@@ -53,9 +56,11 @@ router.get('/media', async (req, res) => {
   if (kind === 'all' || !KINDS.includes(kind)) {
     // A 'montage' row is the autopilot's plan of a montage, not a file - its
     // finished edit is in the library as a rendered video.
-    rows = await db.query("SELECT * FROM media WHERE kind <> 'montage' ORDER BY created_at DESC LIMIT 1000");
+    // An edit housekeeping removed (services/housekeeping.js) has no file any
+    // more: neither url_path nor local_path.
+    rows = await db.query("SELECT * FROM media WHERE kind NOT IN ('montage','cover') AND (url_path IS NOT NULL OR local_path IS NOT NULL) ORDER BY created_at DESC LIMIT 1000");
   } else {
-    rows = await db.query('SELECT * FROM media WHERE kind = ? ORDER BY created_at DESC LIMIT 300', [kind]);
+    rows = await db.query('SELECT * FROM media WHERE kind = ? AND (url_path IS NOT NULL OR local_path IS NOT NULL) ORDER BY created_at DESC LIMIT 300', [kind]);
   }
   if (rows === null) return res.status(503).json({ error: 'Database unavailable' });
   res.json({ media: rows });
@@ -228,6 +233,7 @@ router.post('/render-jobs/:id/status', async (req, res) => {
   if (b.status === 'done' || b.status === 'failed') {
     await autopilot.onJobStatus(req.params.id, b.status, b.output_media_id, b.error);
     await mediaNamer.onJobStatus(req.params.id, b.status, b.error); // Analyze & name (Describe jobs)
+    await covers.onJobStatus(req.params.id, b.status, b.output_media_id, b.cover_ms); // repost cover pictures (Cover jobs)
   }
   res.json({ ok: true });
 });

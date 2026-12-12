@@ -26,6 +26,8 @@ const mediaNamingRoutes = require('./routes/mediaNaming');
 const fleetRoutes = require('./routes/fleet');
 const watchdogRoutes = require('./routes/watchdog');
 const repostsRoutes = require('./routes/reposts');
+const housekeepingRoutes = require('./routes/housekeeping');
+const housekeeping = require('./services/housekeeping');
 const watchdog = require('./services/watchdog');
 const mediaNamer = require('./services/mediaNamer');
 const trendSounds = require('./services/trendSounds');
@@ -78,6 +80,7 @@ app.use('/api', mediaNamingRoutes); // Library: Analyze & name
 app.use('/api', fleetRoutes); // Agent Fleet: a status light for every part (read-only)
 app.use('/api', watchdogRoutes.apiRouter); // the Auditor + Manager: findings, texts, daily report
 app.use('/api', repostsRoutes); // reposts of past posts that did well, when the Library is empty
+app.use('/api', housekeepingRoutes); // storage: dropped edits, older versions, only the best posted videos keep files
 
 // Full system diagnostics (JWT-protected; public /health is deliberately slim)
 app.get('/api/system', (req, res) => {
@@ -211,6 +214,7 @@ const server = app.listen(port, '0.0.0.0', () => {
   claude.init();
   scheduler.start(runCycleGuarded);
   autopilot.start();
+  housekeeping.start(); // storage clean-up: first look an hour after a restart, then every 6 hours
   metrics.start(); // real Instagram + Facebook numbers, every 3 hours
   trendSounds.start(); // Instagram's trending sounds, every 6 hours (read-only)
   mediaNamer.start(); // Library: names new uploads (when on) and moves namings along

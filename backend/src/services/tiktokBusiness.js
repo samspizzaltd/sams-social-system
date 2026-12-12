@@ -320,13 +320,16 @@ async function startPost(videoUrl, caption, options) {
   if (!acc) return { ok: false, error: 'TikTok (business) is not connected or the connection ran out - Settings → Platform Connections' };
   const o = options || {};
   const text = Array.from(String(caption || '')).slice(0, 2200).join('');
-  const r = await call('POST', '/business/video/publish/', {
+  // A repost's own cover (covers.js): the frame at cover_ms. TikTok refusing
+  // the field itself means nothing was posted - then once more without it.
+  const coverMs = Number.isFinite(Number(o.cover_ms)) && Number(o.cover_ms) > 0 ? Math.round(Number(o.cover_ms)) : null;
+  const publish = (withCover) => call('POST', '/business/video/publish/', {
     token: acc.access_token,
     timeoutMs: 60 * 1000,
     body: {
       business_id: acc.open_id,
       video_url: videoUrl,
-      post_info: {
+      post_info: Object.assign(withCover ? { thumbnail_offset: coverMs } : {}, {
         caption: text,
         // Sam's promoting its own restaurant: TikTok's "Brand organic"
         // disclosure ("Promotional content" label). The owner can switch it
@@ -337,16 +340,22 @@ async function startPost(videoUrl, caption, options) {
         disable_duet: !!o.disable_duet,
         disable_stitch: !!o.disable_stitch,
         is_ai_generated: false
-      }
+      })
     }
   });
+  let r = await publish(coverMs !== null);
+  let coverNote = null;
+  if (!r.ok && !r.network && coverMs !== null && /thumbnail|param/i.test(String(r.error))) {
+    coverNote = 'TikTok refused the chosen cover moment (' + String(r.error).slice(0, 120) + ') - posted with its own cover';
+    r = await publish(false);
+  }
   if (!r.ok) {
     if (r.network) return { ok: false, maybePublished: true, error: r.error };
     return { ok: false, error: r.error };
   }
   const shareId = String(r.data.share_id || '');
   if (!shareId) return { ok: false, maybePublished: true, error: 'TikTok accepted the post but sent no publish id' };
-  return { ok: true, creationId: ID_PREFIX + shareId };
+  return coverNote ? { ok: true, creationId: ID_PREFIX + shareId, uploadWarning: coverNote } : { ok: true, creationId: ID_PREFIX + shareId };
 }
 
 const FAILURES = {
