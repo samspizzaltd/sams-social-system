@@ -53,6 +53,7 @@ const deps = {
   // loaded on use: autopilot.js calls this file from its loop, watchdog.js reads the fleet
   autopilot: () => require('./autopilot'),
   covers: () => require('./covers'), // a cover of its own for every repost
+  seo: () => require('./seo'), // YouTube search tags / Sam's Instagram location, when switched on
   tell: (text, opts) => require('./watchdog').note(text, opts),
   log: (msg) => console.log('[reposts] ' + msg)
 };
@@ -300,6 +301,7 @@ async function queueVideo(g, platforms) {
     } catch (err) {
       deps.log('#' + g.key + ': no cover chosen for media #' + mediaId + ' - ' + err.message);
     }
+    if (deps.seo) await deps.seo().recordExtras(list, { id: mediaId }); // never throws
   }
   return { platforms: made, skipped };
 }

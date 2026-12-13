@@ -34,6 +34,10 @@ async function igCreateContainer(videoUrl, caption, options) {
   // A repost's own cover (covers.js): the frame at cover_ms, in milliseconds.
   const coverMs = options && Number.isFinite(Number(options.cover_ms)) && Number(options.cover_ms) > 0 ? Math.round(Number(options.cover_ms)) : null;
   let withCover = coverMs !== null;
+  // Sam's location (Search & SEO agent, seo.js): the Facebook Page's id, only
+  // when the review card showed it. Refused, the post goes without it.
+  const locationId = options && options.location && /^\d{5,30}$/.test(String(options.location.id)) ? String(options.location.id) : null;
+  let withLocation = locationId !== null;
   const create = async (withAudio) => {
     try {
       const params = new URLSearchParams({
@@ -43,6 +47,7 @@ async function igCreateContainer(videoUrl, caption, options) {
         access_token: ig.access_token
       });
       if (withCover) params.set('thumb_offset', String(coverMs));
+      if (withLocation) params.set('location_id', locationId);
       if (withAudio) {
         params.set('audio_configuration', JSON.stringify({
           audio_id: String(audio.audio_id),
@@ -70,7 +75,17 @@ async function igCreateContainer(videoUrl, caption, options) {
     coverNote = 'Instagram refused the chosen cover moment (' + String(first.error).slice(0, 120) + ') - posted with its own cover';
     first = await create(!!audio);
   }
-  if (first.ok && coverNote) first = { ...first, uploadWarning: coverNote };
+  let locationNote = null;
+  if (!first.ok && !first.transient && withLocation) {
+    // Refused with the location tag: the post goes without it (a container
+    // publishes nothing by itself, so asking again is safe).
+    withLocation = false;
+    const again = await create(!!audio);
+    if (again.ok) locationNote = 'Instagram refused the location tag (' + String(first.error).slice(0, 120) + ') - posted without it';
+    first = again;
+  }
+  const notes = [coverNote, locationNote].filter(Boolean).join('; ');
+  if (first.ok && notes) first = { ...first, uploadWarning: notes };
   // A passing failure is tried again later WITH the owner's sound - never a
   // reason to post without it.
   if (first.ok || !audio || audio.fallback === false || first.transient) return first;

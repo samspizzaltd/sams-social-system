@@ -118,17 +118,23 @@ const SETTING_KEYS = [
   'platform_facebook_enabled', 'platform_youtube_enabled',
   'publish_slots', 'sound_mode', 'autoprep_buffer', 'tiktok_route',
   'montage_enabled', 'montage_clip_max_seconds',
-  'housekeeping_enabled', 'housekeeping_keep_top', 'housekeeping_grace_days', 'housekeeping_posted_mb'
+  'housekeeping_enabled', 'housekeeping_keep_top', 'housekeeping_grace_days', 'housekeeping_posted_mb',
+  // services/seo.js (Search & SEO agent, owner 2026-12-13)
+  'seo_enabled', 'seo_caption_words', 'seo_youtube_tags', 'seo_ig_location', 'seo_monthly_ai_calls'
 ];
 // Settings with a fixed set of values.
-const SETTING_CHOICES = { tiktok_route: ['wait', 'drafts'], montage_enabled: ['true', 'false'], housekeeping_enabled: ['true', 'false'] };
+const SETTING_CHOICES = {
+  tiktok_route: ['wait', 'drafts'], montage_enabled: ['true', 'false'], housekeeping_enabled: ['true', 'false'],
+  seo_enabled: ['true', 'false'], seo_caption_words: ['true', 'false'], seo_youtube_tags: ['true', 'false'], seo_ig_location: ['true', 'false']
+};
 // Settings that are a number in a range (services/montage.js clipMaxSeconds).
 const SETTING_RANGES = {
   montage_clip_max_seconds: [3, 60],
   // services/housekeeping.js
   housekeeping_keep_top: [1, 10000],
   housekeeping_grace_days: [0, 365],
-  housekeeping_posted_mb: [100, 100000]
+  housekeeping_posted_mb: [100, 100000],
+  seo_monthly_ai_calls: [0, 100]
 };
 const brandConfig = require('../services/brandConfig');
 const dayparts = require('../services/dayparts');

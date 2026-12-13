@@ -16,6 +16,7 @@ const tiktokBusiness = require('./tiktokBusiness');
 const metrics = require('./metrics');
 const reposts = require('./reposts');
 const housekeeping = require('./housekeeping');
+const seo = require('./seo');
 
 // Agent Fleet status lights (owner 2026-12-03: "start with the status lights").
 // One light per working part of the system, grouped by phase. Plain checks on
@@ -332,6 +333,44 @@ async function autopilotAgent(ctx) {
 // whole account.
 const STORAGE_AMBER_MB = 1800;
 const STORAGE_RED_MB = 2200;
+// Search & SEO agent (seo.js, owner 2026-12-13): the words people search
+// for, in new captions; where views come from; profile checks. Never red - it
+// never holds up a post.
+async function seoAgent(ctx) {
+  const a = agent('seo', 'Search & SEO',
+    'Keeps the words people search for (English, Georgian, Russian, Arabic), gives the caption writer the ones that fit each new video, and measures where views come from',
+    'growth/seo');
+  const s = await seo.light();
+  if (!s.on) return set(a, 'grey', 'Switched off on the Search & SEO page (seo_enabled)');
+  const w = s.words || { active: 0, muted: 0, languages: {} };
+  const langs = Object.keys(w.languages || {});
+  const L = s.last || {};
+  const runs = [['search', 'Search data'], ['keywords', 'Search words'], ['profiles', 'Profiles']].filter(([k]) => L[k] && L[k].at);
+  if (runs.length) a.last_run = Math.max(...runs.map(([k]) => L[k].at));
+  if (s.running) a.details.push('Working now: ' + s.running);
+  a.details.push('Search words in use: ' + w.active + (langs.length ? ' (' + langs.map((l) => (seo.LANG_NAMES[l] || l) + ' ' + w.languages[l]).join(', ') + ')' : '') +
+    (w.muted ? ', ' + w.muted + ' muted' : ''));
+  const st = s.settings || {};
+  a.details.push('New captions: ' + (st.captionWords ? 'the writer gets the search words that fit each video' : 'off') +
+    ' · YouTube search tags: ' + (st.youtubeTags ? 'on' : 'off') + " · Sam's location on Instagram: " + (st.igLocation ? 'on' : 'off'));
+  for (const [k, label] of runs) a.details.push(label + ' ' + when(L[k].at, ctx.now) + ': ' + clip(L[k].summary || (L[k].ok ? 'done' : 'failed'), 160));
+  if (s.yt_error) a.details.push('YouTube search data: ' + clip(s.yt_error, 160));
+  if (s.tt_error) a.details.push('TikTok traffic sources: ' + clip(s.tt_error, 160));
+  a.details.push('Claude calls for search work this month: ' + s.ai.calls + ' of ' + s.ai.cap);
+  if (!runs.length) return set(a, 'green', 'Starting - the first look is 10 minutes after a restart');
+  if (!w.active) {
+    return set(a, 'amber', 'No search words yet' + (L.keywords ? ' - ' + clip(L.keywords.summary, 120) : ''),
+      { action: 'Open Growth Intelligence → Search & SEO and press "Find search words"' });
+  }
+  if (L.keywords && !L.keywords.ok) return set(a, 'amber', 'The last search-word pass did not finish: ' + clip(L.keywords.summary, 120));
+  if (L.search && ctx.now - L.search.at > 2 * DAY + HOUR) return set(a, 'amber', 'Search data not refreshed since ' + when(L.search.at, ctx.now));
+  if (L.keywords && ctx.now - L.keywords.at > 9 * DAY) return set(a, 'amber', 'Search words not refreshed since ' + when(L.keywords.at, ctx.now));
+  const parts = [pl(w.active, 'search word') + ' in ' + pl(langs.length, 'language')];
+  if (s.yt_share !== null && s.yt_share !== undefined) parts.push('YouTube search brought ' + s.yt_share + '% of views (28 days)');
+  if (s.tt_share !== null && s.tt_share !== undefined) parts.push('TikTok search ' + s.tt_share + '%');
+  return set(a, 'green', parts.join('; '));
+}
+
 async function storageAgent(ctx) {
   const a = agent('storage', 'Storage clean-up',
     'Keeps the shared hosting account from filling up: removes dropped edits and older versions, and keeps files only for the best posted videos', 'media/library');
@@ -815,6 +854,7 @@ async function build() {
     { id: 'intelligence', number: 2, name: 'Intelligence', agents: [
       await run('trends', 'Trending sounds + Fairouz watch', '', 'content/sounds', trendsAgent),
       await run('naming', 'Library naming', '', 'media/library', namingAgent),
+      await run('seo', 'Search & SEO', '', 'growth/seo', seoAgent),
       await run('harvest', 'Harvest', '', 'media/publish', harvestAgent),
       await run('research', 'Old research cycle', '', 'cycles/run', researchAgent)
     ] },
@@ -873,4 +913,4 @@ async function report(opts) {
 }
 
 module.exports = { report, VERSION, _when: when, _dur: dur, _readVersion: readVersion, _workerAgent: workerAgent,
-  _scheduleAgent: scheduleAgent, _repostsAgent: repostsAgent, _reset: () => { cache = { at: 0, report: null }; } };
+  _scheduleAgent: scheduleAgent, _repostsAgent: repostsAgent, _seoAgent: seoAgent, _reset: () => { cache = { at: 0, report: null }; } };

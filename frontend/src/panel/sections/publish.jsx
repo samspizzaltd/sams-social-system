@@ -225,6 +225,30 @@ function CoverNote({ rows }) {
   );
 }
 
+// Search & SEO agent (backend services/seo.js): the search words a caption
+// has, what would help people searching find it, and the search extras that
+// go out with the post (YouTube tags, Sam's Instagram location) - shown here
+// before the owner approves.
+function SeoLine({ q }) {
+  const s = q.seo;
+  const ex = q.seo_extras;
+  if (!s && !ex) return null;
+  const found = (s && s.found) || [];
+  const tips = (s && s.tips) || [];
+  return (
+    <div className="cp-muted" style={{ margin: '4px 0' }}>
+      {(found.length > 0 || tips.length > 0) && (
+        <div>
+          🔎 {found.length > 0 ? 'Search words: ' + found.map((w) => '"' + w + '"').join(', ') : ''}
+          {found.length > 0 && tips.length > 0 ? ' · ' : ''}{tips.join(' · ')}
+        </div>
+      )}
+      {ex && ex.tags && ex.tags.length > 0 && <div>🏷 YouTube search tags: {ex.tags.join(', ')}</div>}
+      {ex && ex.location && <div>📍 Instagram location tag: {ex.location}</div>}
+    </div>
+  );
+}
+
 // Where a card's video preview starts: a repost at its cover moment.
 function coverStart(rows) {
   const q = rows.find((r) => r.cover && Number(r.cover.cover_ms) > 0);
@@ -938,6 +962,7 @@ export function PublishQueue() {
       ) : (
         <p className="cp-caption">{q.caption}</p>
       )}
+      <SeoLine q={q} />
       <div className="cp-content-actions">
         <span className="cp-muted">
           {fmtDate(q.created_at)}

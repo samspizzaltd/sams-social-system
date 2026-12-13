@@ -359,3 +359,66 @@ CREATE TABLE IF NOT EXISTS post_covers (
   INDEX idx_post_covers_media (media_id),
   INDEX idx_post_covers_job (job_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 2026-12-13: Search & SEO agent (services/seo.js; owner: "get another agent to
+-- create traffic into my social media, by automating the SEO not changing what
+-- we currently have but add to it and modify it without interfering with
+-- current operations"). seo_keywords: the words people search for, with the
+-- evidence behind each (our posts that used it against our usual views, views
+-- YouTube search brought) - never an invented search volume. yt_views and
+-- words that came from YouTube search are kept 30 days at most (Google's rule).
+CREATE TABLE IF NOT EXISTS seo_keywords (
+  id            INT AUTO_INCREMENT PRIMARY KEY,
+  term          VARCHAR(120) NOT NULL,
+  norm          VARCHAR(160) NOT NULL,
+  language      VARCHAR(5)   NOT NULL,
+  kind          VARCHAR(12)  NOT NULL DEFAULT 'dish',
+  topic         VARCHAR(80)  NULL,
+  topic_words   VARCHAR(300) NULL,
+  platforms     VARCHAR(80)  NULL,
+  source        VARCHAR(16)  NOT NULL,
+  reason        VARCHAR(300) NULL,
+  status        VARCHAR(8)   NOT NULL DEFAULT 'active',
+  pinned        TINYINT      NOT NULL DEFAULT 0,
+  our_posts     INT          NULL,
+  our_avg_views INT          NULL,
+  our_lift      DECIMAL(7,2) NULL,
+  yt_views      INT          NULL,
+  yt_seen_at    DATETIME     NULL,
+  score         INT          NOT NULL DEFAULT 0,
+  confidence    VARCHAR(16)  NULL,
+  created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_seo_keywords (language, norm),
+  INDEX idx_seo_keywords_status (status, score)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- One row per run of the agent: kind = search (our posts + TikTok), youtube
+-- (YouTube's own search data, deleted after 30 days), keywords (the weekly
+-- Claude pass + video ideas) or profiles (profile and website checks). ai_calls
+-- and tokens count against the owner's monthly cap (seo_monthly_ai_calls).
+CREATE TABLE IF NOT EXISTS seo_reports (
+  id         INT AUTO_INCREMENT PRIMARY KEY,
+  kind       VARCHAR(16)  NOT NULL,
+  ok         TINYINT      NOT NULL DEFAULT 1,
+  trigger_by VARCHAR(16)  NULL,
+  summary    VARCHAR(400) NULL,
+  body       MEDIUMTEXT   NULL,
+  ai_calls   INT          NOT NULL DEFAULT 0,
+  tokens_in  INT          NULL,
+  tokens_out INT          NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_seo_reports_kind (kind, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- The search extras of a post, shown on its review card: YouTube search tags,
+-- Sam's location on Instagram. Kept outside post_options (approving rewrites
+-- those), used at publish time only while their switch is on (scheduler.js).
+CREATE TABLE IF NOT EXISTS seo_post_extras (
+  queue_id      INT PRIMARY KEY,
+  platform      VARCHAR(20)  NOT NULL,
+  tags          TEXT         NULL,
+  location_id   VARCHAR(40)  NULL,
+  location_name VARCHAR(120) NULL,
+  created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

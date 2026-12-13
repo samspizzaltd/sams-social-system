@@ -113,6 +113,14 @@ No autonomous agents in Phase 1. This layer provides the infrastructure for all 
 }
 ```
 
+#### 🔎 Search & SEO agent (added 13 Dec 2026)
+**File:** `backend/src/services/seo.js` · page: Growth Intelligence → Search & SEO · Fleet light "Search & SEO"
+
+Keeps the words people search for (English, Georgian, Russian, Arabic), gives the caption writer the ones that fit each new
+video, shows search words and tips on each review card, measures where views come from (YouTube search, TikTok search) and
+checks the profiles. Never posts, approves or changes an account. Full status, files, settings and limits:
+`SEO_GROWTH_IMPLEMENTATION.md`.
+
 ### Intelligence Coordinator Flow:
 ```
 24-hour cycle:

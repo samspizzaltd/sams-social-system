@@ -458,6 +458,23 @@ async function stats(postIds) {
   return { ok: true, posts: out, followers: p ? p.followers : null };
 }
 
+// Where each of these videos' views came from (For You, search, profile...),
+// for the Search & SEO agent (seo.js). A separate call so stats() above never
+// depends on it. UNVERIFIED: the field name impression_sources - when TikTok
+// refuses it the agent's page says so and nothing else changes.
+async function trafficSources(postIds) {
+  const acc = await account();
+  if (!acc) return { ok: false, error: 'TikTok (business) is not connected' };
+  const ids = (postIds || []).map(String).filter((x) => /^\d{5,30}$/.test(x)).slice(0, 20);
+  if (!ids.length) return { ok: true, videos: [] };
+  const r = await call('GET', '/business/video/list/', {
+    token: acc.access_token,
+    query: { business_id: acc.open_id, fields: ['item_id', 'video_views', 'impression_sources'], filters: { video_ids: ids }, max_count: 20 }
+  });
+  if (!r.ok) return { ok: false, error: r.error };
+  return { ok: true, videos: r.data.videos || [] };
+}
+
 // Every video on the account, newest first, with its lifetime views
 // (harvest.js, owner 2026-11-16: "add TikTok to the places where harvesting
 // can happen"). This interface gives the post link, never the video file.
@@ -484,7 +501,7 @@ async function listVideos(maxPages) {
 
 module.exports = {
   appCfg, configured, exchangeCode, saveConnection, account, disconnect, profile, creatorInfo,
-  verifyUrlPrefix, ready, status, isBizId, startPost, tryFinish, stats, listVideos, readState, saveState, returnedReady,
+  verifyUrlPrefix, ready, status, isBizId, startPost, tryFinish, stats, listVideos, trafficSources, readState, saveState, returnedReady,
   URL_PREFIX, PLATFORM, ID_PREFIX,
   _state: state, // test harness
   _resetReturn: () => { returnDone = false; } // test harness

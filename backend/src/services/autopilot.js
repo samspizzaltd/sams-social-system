@@ -6,6 +6,7 @@ const claude = require('./claudeClient');
 const publicRoute = require('./publicRoute');
 const trendSounds = require('./trendSounds');
 const recommendations = require('./recommendations');
+const seo = require('./seo');
 const montage = require('./montage');
 const dayparts = require('./dayparts');
 const youtubeCut = require('./youtubeCut');
@@ -509,6 +510,10 @@ async function writeCopy(prep, media, opts) {
       })()
       : '');
 
+  // Words people search for that fit this video (seo.js) - '' when that
+  // switch is off; the owner still reviews every caption.
+  const searchWords = await seo.writerBlock(media);
+
   // Each frame is labelled with its time, so the writer can plan the edit.
   const times = frameTimes(analysis, frames.length);
   const content = [];
@@ -532,6 +537,7 @@ async function writeCopy(prep, media, opts) {
       youtubeCut.CAPTION_BRIEF + '\n' +
       'Write in English unless the style notes say otherwise.' +
       (cfg.music_notes ? ' Music approach (for context): ' + cfg.music_notes : '') +
+      (searchWords ? '\n' + searchWords : '') +
       (opts && opts.sound ? '\n' + editBrief(analysis, times) + '\n' + youtubeCut.editBrief(analysis.duration) + '\n' + soundBrief(opts) : '')
   });
 
@@ -837,6 +843,7 @@ async function stage(prep, outputMediaId, opts) {
   // shows that video.
   const ytWaits = !!(prep.yt_render_job_id && !prep.yt_output_media_id);
   const staged = [];
+  const stagedRows = [];
   for (const platform of platforms) {
     if (takenSet.has(platform)) continue;
     if (platform === 'youtube' && ytWaits) continue;
@@ -863,9 +870,13 @@ async function stage(prep, outputMediaId, opts) {
     );
     if (r && r.insertId) {
       staged.push(platform);
+      stagedRows.push({ queueId: r.insertId, platform });
       if (igAudio) await trendSounds.markUsed(igAudio.audio_id);
     }
   }
+  // YouTube search tags / Sam's Instagram location (seo.js), when switched
+  // on - shown on the review card. Never throws.
+  if (stagedRows.length) await seo.recordExtras(stagedRows, { id: prep.media_id, text: copy.what_it_shows });
   if (staged.length) {
     // The raw version's waiting posts (hand-staged or harvested) give way.
     await db.query(

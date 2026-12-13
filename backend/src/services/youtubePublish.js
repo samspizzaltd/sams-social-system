@@ -339,30 +339,39 @@ async function startPost(filename, caption, options, persistId) {
   let privacy = PRIVACY.includes(opts.privacy_status) ? opts.privacy_status : 'private';
   if (!appAudited()) privacy = 'private';
   const title = cleanTitle(opts.title) || cleanTitle(String(caption || '').split('\n')[0]) || "Sam's More Than Pizza";
+  // Search tags (Search & SEO agent, seo.js) - only the ones shown on the
+  // review card. YouTube refusing them never stops the upload: it goes again
+  // without them (nothing was uploaded yet).
+  const tags = Array.isArray(opts.tags) ? opts.tags.map((t) => String(t).replace(/[<>,"]/g, ' ').trim()).filter(Boolean).slice(0, 30) : [];
 
+  const open = (withTags) => fetch(UPLOAD + '?uploadType=resumable&part=snippet,status', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + acc.access_token,
+      'Content-Type': 'application/json; charset=UTF-8',
+      'X-Upload-Content-Length': String(size),
+      'X-Upload-Content-Type': 'video/mp4'
+    },
+    body: JSON.stringify({
+      snippet: Object.assign({
+        title,
+        description: cleanDescription(caption),
+        categoryId: '26' // Howto & Style - food content
+      }, withTags ? { tags } : {}),
+      status: {
+        privacyStatus: privacy,
+        selfDeclaredMadeForKids: false // restaurant marketing, not children's content
+      }
+    }),
+    signal: AbortSignal.timeout(30 * 1000)
+  });
   let init;
   try {
-    init = await fetch(UPLOAD + '?uploadType=resumable&part=snippet,status', {
-      method: 'POST',
-      headers: {
-        Authorization: 'Bearer ' + acc.access_token,
-        'Content-Type': 'application/json; charset=UTF-8',
-        'X-Upload-Content-Length': String(size),
-        'X-Upload-Content-Type': 'video/mp4'
-      },
-      body: JSON.stringify({
-        snippet: {
-          title,
-          description: cleanDescription(caption),
-          categoryId: '26' // Howto & Style - food content
-        },
-        status: {
-          privacyStatus: privacy,
-          selfDeclaredMadeForKids: false // restaurant marketing, not children's content
-        }
-      }),
-      signal: AbortSignal.timeout(30 * 1000)
-    });
+    init = await open(tags.length > 0);
+    if (!init.ok && init.status === 400 && tags.length) {
+      console.warn('[youtube] upload session refused with search tags (HTTP 400) - opening it again without them');
+      init = await open(false);
+    }
   } catch (err) {
     // No session opened, nothing uploaded: the publisher may try again
     // shortly (transient - scheduler.js, owner 2026-11-21 "add the auto retry").

@@ -8,6 +8,7 @@ import {
 import { MediaLibrary, RenderQueue } from './sections/media';
 import { PublishQueue } from './sections/publish';
 import { TrendingSounds, Recommendations } from './sections/studio';
+import { SearchSeo } from './sections/seo';
 
 const MENU = [
   {
@@ -47,6 +48,7 @@ const MENU = [
     id: 'growth', label: 'Growth Intelligence', icon: '🌱',
     subs: [
       { id: 'gaps', label: 'Trends & Content Gaps' },
+      { id: 'seo', label: 'Search & SEO' },
       { id: 'schedule', label: 'Posting Schedule' }
     ]
   },
@@ -100,6 +102,7 @@ function ControlPanel({ user, onLogout }) {
       case 'cycles/history': return <CyclesSection mode="history" key="history" />;
       case 'analytics/platforms': return <AnalyticsSection />;
       case 'growth/gaps': return <GrowthSection view="gaps" key="gaps" />;
+      case 'growth/seo': return <SearchSeo key="seo" />;
       case 'growth/schedule': return <GrowthSection view="schedule" key="schedule" />;
       case 'media/library': return <MediaLibrary key="medialib" />;
       case 'media/renders': return <RenderQueue key="renders" />;

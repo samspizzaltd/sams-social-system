@@ -91,6 +91,10 @@ async function generateJSON(options) {
 
     const parsed = JSON.parse(textBlock.text);
     state.lastOkAt = Date.now();
+    // Optional: the tokens this call used (seo.js keeps a monthly count).
+    if (typeof opts.onUsage === 'function') {
+      try { opts.onUsage(response.usage || null); } catch { /* the caller's bookkeeping never fails a call */ }
+    }
     return parsed;
   } catch (err) {
     state.failures++;

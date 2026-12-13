@@ -4,6 +4,7 @@ const metaPublish = require('./metaPublish');
 const tiktokPublish = require('./tiktokPublish');
 const tiktokBusiness = require('./tiktokBusiness');
 const covers = require('./covers');
+const seo = require('./seo');
 const youtubePublish = require('./youtubePublish');
 const autopilot = require('./autopilot');
 const dayparts = require('./dayparts');
@@ -207,6 +208,11 @@ async function processClaimedRow(row, routes) {
     // with the upload. Kept outside post_options, which approving rewrites.
     const cover = await covers.forPost(row.id);
     if (cover) postOptions = Object.assign({}, postOptions || {}, { cover_ms: cover.cover_ms });
+    // Search extras the review card showed (seo.js): YouTube search tags,
+    // Sam's Instagram location - also kept outside post_options; null when
+    // their switch is off. Never throws.
+    const seoExtras = await seo.extrasFor(row.id, row.platform);
+    if (seoExtras) postOptions = Object.assign({}, postOptions || {}, seoExtras);
     // TikTok on the drafts route (publicRoute.js): the video goes to the
     // owner's TikTok drafts and he posts it from the TikTok app.
     const tiktokDrafts = row.platform === 'tiktok' && routes && routes.tiktok === 'drafts';
