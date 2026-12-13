@@ -64,6 +64,18 @@ function world(opts) {
     log: () => {},
     query: async (sql, params) => {
       const P = params || [];
+      if (/COUNT\(DISTINCT CASE WHEN status IN \('approved_publishing','publishing'\)/.test(sql)) { // fillOf: per platform
+        const by = {};
+        for (const r of w.queue) {
+          const b = (by[r.platform] = by[r.platform] || { platform: r.platform, booked: new Set(), until_ms: null, fresh: new Set(), reposts: new Set() });
+          if (['approved_publishing', 'publishing'].includes(r.status)) {
+            b.booked.add(key(r));
+            if (r.scheduled_at) b.until_ms = Math.max(b.until_ms || 0, r.scheduled_at);
+          } else if (r.status === 'pending_review') (r.repost_of ? b.reposts : b.fresh).add(key(r));
+        }
+        return Object.values(by).filter((b) => b.booked.size || b.fresh.size || b.reposts.size)
+          .map((b) => ({ platform: b.platform, booked: b.booked.size, until_ms: b.until_ms, fresh: b.fresh.size, reposts: b.reposts.size }));
+      }
       if (/LEFT JOIN post_metrics pm ON pm.queue_id = q.id\s+WHERE q.status = 'published'/.test(sql)) {
         return w.queue.filter((r) => r.status === 'published' && r.published_at).map((r) => ({
           id: r.id, platform: r.platform, media_id: r.media_id, prep_media_id: r.prep_media_id || null, caption: r.caption,
@@ -184,10 +196,57 @@ test('new material comes first: nothing is reposted while a video waits to be pr
     assert.strictEqual(fresh(w).length, 0);
   }
   const w = world();
-  w.queue.push({ id: 900, platform: 'instagram', media_id: 777, prep_media_id: 77, status: 'pending_review', caption: 'new' });
+  PLATFORMS.forEach((p, i) => w.queue.push({ id: 900 + i, platform: p, media_id: 777, prep_media_id: 77, status: 'pending_review', caption: 'new' }));
   const r = await reposts.tick();
   assert.match(r.why, /1 new video waiting for your review/);
   assert.strictEqual(w.told.length, 0);
+});
+
+// 13 Dec 2026: the 12 videos fetched from TikTok went back to TikTok as they
+// were; their edits were booked for days on the other three, TikTok had two
+// posts left today and the all-platforms count said "enough is booked".
+const booked = (w, platform, prep, inHours) => w.queue.push({
+  id: ++w.nextId, platform, media_id: 300 + prep, prep_media_id: prep, status: 'approved_publishing', scheduled_at: NOW + inHours * 3600e3, caption: 'booked'
+});
+
+test('each platform is topped up on its own: TikTok runs dry while the other three are booked for days', async () => {
+  const w = world();
+  for (const p of ['instagram', 'facebook_page', 'youtube']) { booked(w, p, 30, 20); booked(w, p, 31, 46); }
+  booked(w, 'tiktok', 40, 1); booked(w, 'tiktok', 41, 6); // two left today: 13:00 and 18:00
+  const r = await reposts.tick();
+  assert.deepStrictEqual(r.queued.map((q) => [q.key, q.platforms]), [['10', ['tiktok']]], 'one repost, for TikTok only');
+  const rows = fresh(w);
+  assert.deepStrictEqual(rows.map((x) => [x.platform, x.caption]), [['tiktok', 'V10 tiktok caption\nmore']]);
+  assert.deepStrictEqual(w.told, [{ textNow: true, text: 'No new videos left for TikTok, so 1 past post that did well is back in your review (Video 10 made, baked, cut and plated...) - nothing goes out without your OK (Publish Queue). New videos you upload always come first.' }]);
+  // waiting for the owner now: no second one
+  const again = await reposts.tick({ manual: true });
+  assert.strictEqual(again.queued.length, 0);
+  assert.match(again.why, /enough is booked or waiting/);
+  // the owner approved it for tomorrow 09:50: TikTok is more than a day ahead
+  Object.assign(rows[0], { status: 'approved_publishing', scheduled_at: NOW + 26 * 3600e3 });
+  assert.strictEqual((await reposts.tick({ manual: true })).queued.length, 0);
+});
+
+test('new videos waiting for review on the other three do not keep TikTok waiting', async () => {
+  const w = world();
+  ['instagram', 'facebook_page', 'youtube'].forEach((p, i) => w.queue.push({ id: 910 + i, platform: p, media_id: 377, prep_media_id: 77, status: 'pending_review', caption: 'new' }));
+  const r = await reposts.tick();
+  assert.deepStrictEqual(r.queued.map((q) => [q.key, q.platforms]), [['10', ['tiktok']], ['515', ['tiktok']]], 'two days ahead for TikTok');
+  assert.deepStrictEqual(fresh(w).map((x) => x.platform), ['tiktok', 'tiktok'], 'nothing extra for the three with a new video');
+  assert.match(w.told[0].text, /^No new videos left for TikTok, so 2 past posts that did well are back in your review/);
+});
+
+test('the repost status names the platforms being topped up', async () => {
+  const w = world();
+  for (const p of ['instagram', 'facebook_page', 'youtube']) { booked(w, p, 30, 20); booked(w, p, 31, 46); }
+  booked(w, 'tiktok', 40, 1);
+  w.queue.push({ id: 920, platform: 'instagram', status: 'approved_publishing', repost_of: 1, prep_media_id: 50, media_id: 350, scheduled_at: NOW + 50 * 3600e3 });
+  const st = await reposts.status();
+  assert.deepStrictEqual(st.platforms, PLATFORMS);
+  assert.deepStrictEqual(st.short, ['tiktok']);
+  assert.deepStrictEqual(reposts._needOf(['tiktok'], { tiktok: { booked: 3, until: NOW + 2 * DAY, fresh: 0, reposts: 0 } }, 1, NOW), {}, 'a day ahead and more: fine');
+  assert.deepStrictEqual(reposts._needOf(['tiktok'], { tiktok: { booked: 0, until: null, fresh: 0, reposts: 0 } }, 1, NOW), { tiktok: 2 });
+  assert.deepStrictEqual(reposts._needOf(['tiktok'], { tiktok: { booked: 0, until: null, fresh: 1, reposts: 0 } }, 1, NOW), {}, 'its new video comes first');
 });
 
 test('the owner dropping a repost keeps that video away for the gap', async () => {

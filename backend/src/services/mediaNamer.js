@@ -257,7 +257,9 @@ async function advance(m) {
       const v = s && s.length ? s[0] : null;
       // A name the owner typed for the video is used as it is - never renamed behind his back.
       if (v && (v.ai_status === 'done' || v.title_source === 'owner')) { await inherit(m, v); return 'done'; }
-      if (v && v.ai_status !== 'failed') {
+      // A montage is a plan, never named itself: its edit is named from its own
+      // frames instead (13 Dec: two montage edits had waited since 3 Dec).
+      if (v && KINDS.includes(v.kind) && v.ai_status !== 'failed') {
         if (!['queued', 'working'].includes(v.ai_status)) await request(v.id);
         return 'waiting-for-video';
       }

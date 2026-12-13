@@ -391,14 +391,21 @@ async function repostsAgent(ctx) {
   if (!ctx.on) return set(a, 'grey', 'Paused - the master switch is OFF');
   const m = r.material;
   if (!m) return set(a, 'amber', 'Could not read the database');
-  if (!m.out) {
+  // Each platform is topped up on its own (reposts.js, 13 Dec): TikTok can be
+  // out of new videos while the other three have one waiting for review.
+  const short = r.short || [];
+  if (m.waiting || m.preparing || (!m.out && !short.length)) {
     return set(a, 'green', 'Not needed - ' + (m.waiting ? pl(m.waiting, 'new video') + ' waiting to be prepared'
       : m.preparing ? pl(m.preparing, 'new video') + ' being prepared' : pl(m.fresh, 'new video') + ' waiting for your review'));
   }
+  if (short.length && short.length < (r.platforms || []).length) {
+    a.details.push('Topping up ' + short.map((p) => NAMES[p] || p).join(', ') + ' - less than two days of posts booked there');
+  }
+  const lacking = !m.out ? short.map((p) => NAMES[p] || p).join(', ') + (short.length === 1 ? ' has' : ' have') + ' no new videos' : 'No new videos';
   const busy = [r.waiting_review ? pl(r.waiting_review, 'repost') + ' waiting for your review' : null, r.booked ? r.booked + ' booked' : null].filter(Boolean);
-  if (busy.length) return set(a, 'green', 'No new videos - circulating past posts that did well: ' + busy.join(', '));
-  if (r.free) return set(a, 'green', 'No new videos - ' + pl(r.free, 'past post') + ' that did well ready to go back into your review');
-  return set(a, 'amber', 'No new videos, and no past post that did well can be reposted' + (r.next_free_at ? ' before ' + when(r.next_free_at, ctx.now) : ' yet'),
+  if (busy.length) return set(a, 'green', lacking + ' - circulating past posts that did well: ' + busy.join(', '));
+  if (r.free) return set(a, 'green', lacking + ' - ' + pl(r.free, 'past post') + ' that did well ready to go back into your review');
+  return set(a, 'amber', lacking + ', and no past post that did well can be reposted' + (r.next_free_at ? ' before ' + when(r.next_free_at, ctx.now) : ' yet'),
     { action: 'Upload new videos or clips in the Media Library' });
 }
 
@@ -542,7 +549,13 @@ async function scheduleAgent(ctx) {
     const fillable = short.filter((p) => pending[p]);
     const empty = short.filter((p) => !pending[p]);
     if (empty.length) {
-      return set(a, 'red', names(empty) + ' ' + (empty.length === 1 ? 'has' : 'have') + ' nothing booked for the next 24 hours', { action: uploadAction });
+      // 13 Dec: TikTok still had two posts that day and read "nothing booked".
+      const what = empty.map((p) => {
+        const n = booked[p] ? num(booked[p].n) || 0 : 0;
+        return n ? NAMES[p] + "'s last booked post goes out " + when(Math.max(num(booked[p].until) || ctx.now, ctx.now), ctx.now)
+          : NAMES[p] + ' has nothing booked';
+      });
+      return set(a, 'red', what.join('; ') + ' - nothing waiting for your review', { action: uploadAction });
     }
     return set(a, 'amber', names(fillable) + ' ' + (fillable.length === 1 ? 'runs' : 'run') + ' out within 24 hours - posts are waiting for your review',
       { action: 'Review them in the Publish Queue' });
@@ -859,4 +872,5 @@ async function report(opts) {
   return r;
 }
 
-module.exports = { report, VERSION, _when: when, _dur: dur, _readVersion: readVersion, _workerAgent: workerAgent, _reset: () => { cache = { at: 0, report: null }; } };
+module.exports = { report, VERSION, _when: when, _dur: dur, _readVersion: readVersion, _workerAgent: workerAgent,
+  _scheduleAgent: scheduleAgent, _repostsAgent: repostsAgent, _reset: () => { cache = { at: 0, report: null }; } };

@@ -29,8 +29,14 @@ const dayparts = require('./dayparts');
 // - Every repost shows a cover of its own (covers.js, owner 2026-12-12: "always
 //   use a different point in from the video, so when someone is looking at the
 //   main page does not see the same cover photo of the video").
+// - Each platform is topped up on its own (owner 2026-12-13, "fix tiktok"):
+//   the 12 videos fetched from TikTok went back to TikTok as they were, so their
+//   edits went only to Instagram, Facebook and YouTube - those were booked for
+//   days while TikTok ran dry, and the old all-platforms count saw "enough".
+//   A platform with a new video waiting for the owner is left to it.
 
 const DAY = 86400e3;
+const NAMES = { instagram: 'Instagram', facebook_page: 'Facebook', tiktok: 'TikTok', youtube: 'YouTube' };
 const EVERY_MS = 10 * 60e3; // the autopilot loop calls every minute; one look per 10 min is plenty
 const CAPTION_LIMIT = { instagram: 2200, facebook_page: 5000, tiktok: 2200, youtube: 5000 };
 const MEDIA_DIR = path.join(__dirname, '..', '..', '..', 'media');
@@ -167,6 +173,46 @@ async function candidates(ranked, s, now) {
   return { good, free, nextFreeAt };
 }
 
+// What each connected platform has coming: videos booked (and when the last
+// goes out), new videos and reposts waiting for the owner's review. One video
+// = its main edit and YouTube's own cut.
+async function fillOf(platforms) {
+  const r = await rows(
+    'SELECT platform,' +
+    " COUNT(DISTINCT CASE WHEN status IN ('approved_publishing','publishing') THEN COALESCE(prep_media_id, media_id) END) AS booked," +
+    " MAX(CASE WHEN status IN ('approved_publishing','publishing') THEN scheduled_at END) AS until_ms," +
+    " COUNT(DISTINCT CASE WHEN status = 'pending_review' AND repost_of IS NULL THEN COALESCE(prep_media_id, media_id) END) AS fresh," +
+    " COUNT(DISTINCT CASE WHEN status = 'pending_review' AND repost_of IS NOT NULL THEN COALESCE(prep_media_id, media_id) END) AS reposts" +
+    " FROM publish_queue WHERE status IN ('approved_publishing','publishing','pending_review') GROUP BY platform"
+  );
+  if (!r) return null;
+  const by = new Map(r.map((x) => [x.platform, x]));
+  const out = {};
+  for (const p of platforms) {
+    const x = by.get(p) || {};
+    const booked = num(x.booked) || 0;
+    // scheduled_at NULL = "as soon as possible"
+    out[p] = { booked, until: booked ? Math.max(num(x.until_ms) || 0, deps.now()) : null, fresh: num(x.fresh) || 0, reposts: num(x.reposts) || 0 };
+  }
+  return out;
+}
+
+// How many reposted videos each platform needs now: two days ahead at the
+// repost pace (booked or waiting for review), and never dry within a day -
+// when its last booked post goes out in less than 24 hours and nothing waits
+// for review, one more goes into review (the Agent Fleet's red line).
+function needOf(platforms, fill, perDay, now) {
+  const need = {};
+  for (const p of platforms) {
+    const f = fill[p];
+    if (!f || f.fresh) continue; // its new video comes first
+    let n = perDay * 2 - f.booked - f.reposts;
+    if (n <= 0 && !f.reposts && f.until !== null && f.until < now + DAY) n = 1;
+    if (n > 0) need[p] = n;
+  }
+  return need;
+}
+
 // Is there new material? (owner: "once you are out of material")
 async function material() {
   const waiting = await deps.autopilot().libraryWaiting();
@@ -258,10 +304,16 @@ async function queueVideo(g, platforms) {
   return { platforms: made, skipped };
 }
 
-function textFor(queued) {
+const listOf = (items) => (items.length < 2 ? items.join('') : items.slice(0, -1).join(', ') + ' and ' + items[items.length - 1]);
+
+// platforms: the connected ones - a repost for only some of them says which.
+function textFor(queued, platforms) {
   const n = queued.length;
   const names = queued.slice(0, 2).map((q) => shortTitle(q.title)).filter(Boolean);
-  return 'No new videos left in the Library, so ' + (n === 1 ? '1 past post that did well is' : n + ' past posts that did well are') +
+  const used = [...new Set(queued.flatMap((q) => q.platforms || []))];
+  const some = platforms && used.length && used.length < platforms.length ? listOf(used.map((p) => NAMES[p] || p)) : null;
+  return (some ? 'No new videos left for ' + some + ', so ' : 'No new videos left in the Library, so ') +
+    (n === 1 ? '1 past post that did well is' : n + ' past posts that did well are') +
     ' back in your review' + (names.length ? ' (' + names.join('; ') + (n > 2 ? '; ...' : '') + ')' : '') +
     ' - nothing goes out without your OK (Publish Queue). New videos you upload always come first.';
 }
@@ -286,45 +338,49 @@ async function tick(opts) {
     if (!s.on) return done({ queued: [], why: 'switched off' });
     const m = await material();
     if (!m) return done({ queued: [], why: 'the database did not answer' });
-    if (!m.out) {
+    if (m.waiting || m.preparing) {
       return done({
         queued: [],
-        why: m.waiting ? pl(m.waiting, 'new video') + ' waiting to be prepared'
-          : m.preparing ? pl(m.preparing, 'new video') + ' being prepared'
-            : pl(m.fresh, 'new video') + ' waiting for your review'
+        why: m.waiting ? pl(m.waiting, 'new video') + ' waiting to be prepared' : pl(m.preparing, 'new video') + ' being prepared'
       });
     }
+    const platforms = await deps.autopilot().connectedPlatforms();
+    if (!platforms || !platforms.length) return done({ queued: [], why: 'no platform is connected' });
+    const fill = await fillOf(platforms);
+    if (!fill) return done({ queued: [], why: 'the database did not answer' });
+    if (platforms.every((p) => fill[p].fresh)) return done({ queued: [], why: pl(m.fresh, 'new video') + ' waiting for your review' });
     const posts = await loadPosts();
     if (!posts) return done({ queued: [], why: 'the database did not answer' });
     const c = await candidates(rank(posts), s, now);
     if (!c) return done({ queued: [], why: 'the database did not answer' });
     const windows = dayparts.parseWindows(cfg.publish_slots).length || 3;
     const perDay = perDayOf(s, c.good.length, windows);
-    const booked = await count(
-      "SELECT COUNT(DISTINCT COALESCE(prep_media_id, media_id)) AS n FROM publish_queue WHERE status IN ('approved_publishing','publishing')");
     const pending = await count(
       "SELECT COUNT(DISTINCT COALESCE(prep_media_id, media_id)) AS n FROM publish_queue WHERE status = 'pending_review' AND repost_of IS NOT NULL");
-    if (booked === null || pending === null) return done({ queued: [], why: 'the database did not answer' });
-    // Two days ahead, booked or waiting for the owner - and never more than
-    // `buffer` waiting for him at once.
-    const want = Math.min(s.buffer - pending, perDay * 2 - booked - pending);
-    if (want <= 0) return done({ queued: [], perDay, why: 'enough is booked or waiting for your review' });
+    if (pending === null) return done({ queued: [], why: 'the database did not answer' });
+    // Each platform two days ahead (needOf) - and never more than `buffer`
+    // reposted videos waiting for the owner at once.
+    const need = needOf(platforms, fill, perDay, now);
+    let room = s.buffer - pending;
+    if (!Object.keys(need).length || room <= 0) return done({ queued: [], perDay, why: 'enough is booked or waiting for your review' });
     if (!c.free.length) {
-      return done({ queued: [], perDay, why: 'no past post that did well is free to repost yet', nextFreeAt: c.nextFreeAt });
+      return done({ queued: [], perDay, short: Object.keys(need), why: 'no past post that did well is free to repost yet', nextFreeAt: c.nextFreeAt });
     }
-    const platforms = await deps.autopilot().connectedPlatforms();
-    if (!platforms.length) return done({ queued: [], perDay, why: 'no platform is connected' });
     const queued = [];
     const problems = [];
     for (const g of c.free) {
-      if (queued.length >= want) break;
-      const r = await queueVideo(g, platforms);
+      const targets = platforms.filter((p) => need[p] > 0); // only the platforms that run short
+      if (!targets.length || room <= 0) break;
+      const r = await queueVideo(g, targets);
       if (r.skipped.length) problems.push('#' + g.key + ' ' + r.skipped.join(', '));
-      if (r.platforms.length) queued.push({ key: g.key, title: g.title, platforms: r.platforms, score: Math.round(g.score * 100) / 100 });
+      if (!r.platforms.length) continue;
+      for (const p of r.platforms) need[p] -= 1;
+      room -= 1;
+      queued.push({ key: g.key, title: g.title, platforms: r.platforms, score: Math.round(g.score * 100) / 100 });
     }
     if (queued.length) {
       deps.log('back in review: ' + queued.map((q) => '#' + q.key + ' (' + q.platforms.join(', ') + ')').join('; '));
-      deps.tell(textFor(queued), { textNow: true });
+      deps.tell(textFor(queued, platforms), { textNow: true });
     }
     return done({ queued, perDay, problems, why: queued.length ? null : 'the videos that did well have no file on the server any more' });
   } catch (err) {
@@ -375,11 +431,18 @@ async function status() {
     "SELECT COUNT(DISTINCT COALESCE(prep_media_id, media_id)) AS n FROM publish_queue WHERE status = 'pending_review' AND repost_of IS NOT NULL");
   const booked = await count(
     "SELECT COUNT(DISTINCT COALESCE(prep_media_id, media_id)) AS n FROM publish_queue WHERE status IN ('approved_publishing','publishing') AND repost_of IS NOT NULL");
+  const perDay = perDayOf(s, c ? c.good.length : 0, windows);
+  // The platforms reposts top up right now (each platform on its own).
+  const platforms = (await deps.autopilot().connectedPlatforms()) || [];
+  const fill = platforms.length ? await fillOf(platforms) : null;
+  const short = m && !m.waiting && !m.preparing && fill ? Object.keys(needOf(platforms, fill, perDay, now)) : [];
   return {
     enabled: s.on,
     gap_days: s.gapDays,
     buffer: s.buffer,
-    per_day: perDayOf(s, c ? c.good.length : 0, windows),
+    per_day: perDay,
+    platforms,
+    short,
     per_day_setting: s.perDay,
     material: m,
     good: c ? c.good.length : null,
@@ -395,6 +458,6 @@ async function status() {
 module.exports = {
   tick, nextSlot, status, EVERY_MS,
   loadPosts, rank, // housekeeping.js keeps the files of the posts that did best
-  _deps: deps, _rank: rank, _perDayOf: perDayOf, _settings: settings, _textFor: textFor, _shortTitle: shortTitle,
+  _deps: deps, _rank: rank, _perDayOf: perDayOf, _settings: settings, _textFor: textFor, _shortTitle: shortTitle, _needOf: needOf,
   _reset: () => { state.lastRunAt = 0; state.busy = false; state.last = null; }
 };
