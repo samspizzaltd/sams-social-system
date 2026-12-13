@@ -116,7 +116,7 @@ const SETTING_KEYS = [
   'auto_cycle_enabled', 'auto_cycle_times', 'auto_cycle_days',
   'platform_tiktok_enabled', 'platform_instagram_enabled',
   'platform_facebook_enabled', 'platform_youtube_enabled',
-  'publish_slots', 'sound_mode', 'autoprep_buffer', 'tiktok_route',
+  'publish_slots', 'sound_mode', 'autoprep_buffer', 'tiktok_route', 'keep_videos_as_made',
   'montage_enabled', 'montage_clip_max_seconds',
   'housekeeping_enabled', 'housekeeping_keep_top', 'housekeeping_grace_days', 'housekeeping_posted_mb',
   // services/seo.js (Search & SEO agent, owner 2026-12-13)
@@ -125,6 +125,7 @@ const SETTING_KEYS = [
 // Settings with a fixed set of values.
 const SETTING_CHOICES = {
   tiktok_route: ['wait', 'drafts'], montage_enabled: ['true', 'false'], housekeeping_enabled: ['true', 'false'],
+  keep_videos_as_made: ['true', 'false'],
   seo_enabled: ['true', 'false'], seo_caption_words: ['true', 'false'], seo_youtube_tags: ['true', 'false'], seo_ig_location: ['true', 'false']
 };
 // Settings that are a number in a range (services/montage.js clipMaxSeconds).

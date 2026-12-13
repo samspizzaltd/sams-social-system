@@ -47,7 +47,7 @@ function planText(plan) {
     ' · ' + sec(plan.duration) + ' in total';
 }
 
-function MagicNote({ prep, busy, onRemake, onUsePair, onMove }) {
+function MagicNote({ prep, busy, onRemake, onUsePair, onMove, onPostAs }) {
   const copy = parseJson(prep.copy_json) || {};
   const options = Array.isArray(copy.hook_options) ? copy.hook_options : [];
   const chosen = Number(copy.chosen_pair || 0);
@@ -81,11 +81,11 @@ function MagicNote({ prep, busy, onRemake, onUsePair, onMove }) {
           <span><strong>Posts in:</strong> {copy.daypart === 'morning' ? 'the morning window' : 'the afternoon/evening windows'}</span>
           <ConfirmButton className="cp-btn small ghost" disabled={!!busy}
             label={copy.daypart === 'morning' ? 'Move to afternoon/evening' : 'Move to the morning window'}
-            confirmLabel={copy.daypart === 'morning' ? 'Move it? Instagram gets a trending sound' : 'Move it? Instagram gets a Fairouz song'}
+            confirmLabel={copy.own_sound ? 'Move it?' : copy.daypart === 'morning' ? 'Move it? Instagram gets a trending sound' : 'Move it? Instagram gets a Fairouz song'}
             onConfirm={() => onMove(prep.media_id, copy.daypart === 'morning' ? 'evening' : 'morning')} />
         </div>
       )}
-      {copy.sound_reason && <div><strong>{copy.montage ? 'Why these clips and this music:' : 'Why these sounds:'}</strong> {copy.sound_reason}</div>}
+      {copy.sound_reason && <div><strong>{copy.own_sound ? 'Sound:' : copy.montage ? 'Why these clips and this music:' : 'Why these sounds:'}</strong> {copy.sound_reason}</div>}
       {copy.montage && (
         <div>
           <strong>🎬 Montage of {(copy.montage.clips || []).length} clips:</strong>{' '}
@@ -131,6 +131,19 @@ function MagicNote({ prep, busy, onRemake, onUsePair, onMove }) {
             onConfirm={() => onRemake(prep.media_id, 'rotate')} />
         </div>
       )}
+      {prep.status === 'staged' && copy.montage && onPostAs && (copy.montage.clips || []).length > 0 && (
+        // the owner's button per video (13 Dec 2026): a clip can leave the montage and go out on its own
+        <div style={{ marginTop: 4 }}>
+          <span className="cp-muted">Post one of these videos on its own instead, as you made it (still with Sam's logo, hook and end line) - this montage is taken apart and the other clips go into the next one:</span>
+          <div className="cp-content-actions" style={{ flexWrap: 'wrap', marginTop: 2 }}>
+            {[...new Map(copy.montage.clips.map((c) => [c.id, c])).values()].map((c) => (
+              <ConfirmButton key={c.id} className="cp-btn small ghost" disabled={!!busy}
+                label={'Keep #' + c.id + ' as it is'} confirmLabel="Take this montage apart?"
+                onConfirm={() => onPostAs(c.id, 'as_is')} />
+            ))}
+          </div>
+        </div>
+      )}
       {prep.status === 'staged' && !copy.montage && (
         <div className="cp-content-actions" style={{ marginTop: 6 }}>
           <ConfirmButton className="cp-btn small ghost" disabled={!!busy}
@@ -141,6 +154,16 @@ function MagicNote({ prep, busy, onRemake, onUsePair, onMove }) {
             <ConfirmButton className="cp-btn small ghost" disabled={!!busy}
               label="Remake with the next sound" confirmLabel="Replace the posts below?"
               onConfirm={() => onRemake(prep.media_id, 'rotate')} />
+          )}
+          {onPostAs && !(copy.full_length && copy.own_sound) && (
+            <ConfirmButton className="cp-btn small ghost" disabled={!!busy}
+              label="Make it again as it is" confirmLabel="Whole, its own sound - replace the posts below?"
+              onConfirm={() => onPostAs(prep.media_id, 'as_is')} />
+          )}
+          {onPostAs && (
+            <ConfirmButton className="cp-btn small ghost" disabled={!!busy}
+              label="🎬 Put it into a montage instead" confirmLabel="Withdraw the posts below and use it in a montage?"
+              onConfirm={() => onPostAs(prep.media_id, 'montage')} />
           )}
         </div>
       )}
@@ -626,6 +649,21 @@ export function PublishQueue() {
     try {
       await api.post(`/api/prep/${mediaId}/use-pair`, { pair });
       setNotice('Re-editing with that hook - the new version replaces the posts waiting for review and appears here when ready (a few minutes, the video worker on your PC must be running).');
+      load();
+    } catch (err) {
+      setError(err.response?.data?.error || err.message);
+    } finally {
+      setBusy(0);
+    }
+  };
+
+  // The owner's button per video (13 Dec 2026): posted on its own as he made
+  // it, or into a montage (autopilot.setPostAs).
+  const postAs = async (mediaId, as) => {
+    setBusy(-mediaId); setError(null); setNotice(null);
+    try {
+      const r = await api.put(`/api/media/${mediaId}/post-as`, { as });
+      setNotice('Video #' + mediaId + ': ' + ((r.data && r.data.done) || 'saved.'));
       load();
     } catch (err) {
       setError(err.response?.data?.error || err.message);
@@ -1314,7 +1352,7 @@ export function PublishQueue() {
                   </div>
                   <div>
                     {g.repost && <RepostNote rows={g.rows} />}
-                    {g.prep && !g.repost && <MagicNote prep={g.prep} busy={busy} onRemake={remake} onUsePair={usePair} onMove={moveDaypart} />}
+                    {g.prep && !g.repost && <MagicNote prep={g.prep} busy={busy} onRemake={remake} onUsePair={usePair} onMove={moveDaypart} onPostAs={postAs} />}
                     {g.ytPrep && !g.repost && <YouTubeCutNote prep={g.ytPrep} />}
                     {g.rows.map(renderRow)}
                     {renderGroupSheet(g)}

@@ -215,6 +215,18 @@ export function MediaLibrary() {
       .catch(() => {});
   }, []);
 
+  // The owner's button per video (13 Dec 2026): as it is, or into a montage.
+  const postAs = async (id, as) => {
+    setError(null); setNotice(null);
+    try {
+      const r = await api.put(`/api/media/${id}/post-as`, { as });
+      setNotice('Video #' + id + ': ' + ((r.data && r.data.done) || 'saved.'));
+      load();
+    } catch (err) {
+      setError(err.response?.data?.error || err.message);
+    }
+  };
+
   const prepAction = async (id, action, body) => {
     setError(null); setNotice(null);
     try {
@@ -396,7 +408,9 @@ export function MediaLibrary() {
         <h3>Library</h3>
         <p className="cp-muted">
           While the system is ON, every video here is prepared automatically - captions written from the video
-          itself, a branded edit with a circulated sound - and lands in the Publish Queue for your approval.
+          itself and a branded edit (Sam's logo, the hook and the end line) - and lands in the Publish Queue for your approval.
+          Each video has a choice: <strong>As it is</strong> - posted on its own, whole, with its own sound - or
+          <strong> In a montage</strong> with other clips and music. Until you choose, its length decides: 30 s or less goes into a montage.
         </p>
         {media === null ? <Loading /> : media.filter((m) => m.kind !== 'sound').length === 0 ? (
           <p className="cp-muted">No media yet. Upload a photo above, or register a file path.</p>
@@ -434,6 +448,26 @@ export function MediaLibrary() {
                         <div>
                           <span className={'cp-pill ' + pill}>{text}</span>
                           {p && p.error ? <div className="cp-muted" style={{ fontSize: 12, marginTop: 4 }}>{String(p.error).slice(0, 220)}</div> : null}
+                          {!posted && (() => {
+                            // As it is / In a montage: his choice, else what its length decided
+                            const chosen = m.post_as || (p && p.post_as) || null;
+                            const now = chosen || (p && p.post_mode) || null; // post_mode: what the system does with it now
+                            const busyNow = p && ['writing', 'rendering', 'analyzing'].includes(p.status);
+                            const ask = (as) => (p && p.status === 'staged' && as === 'montage' ? 'Withdraw its waiting posts?'
+                              : p && p.status === 'in_montage' && as === 'as_is' ? 'Take its montage apart?'
+                                : p && p.status === 'staged' ? 'Make it again as it is?' : 'Sure?');
+                            const btn = (as, label, title) => (now === as
+                              ? <span className="cp-btn small" style={{ cursor: 'default' }} title={title}>✓ {label}</span>
+                              : <ConfirmButton className="cp-btn small ghost" disabled={!!busyNow} label={label} confirmLabel={ask(as)}
+                                onConfirm={() => postAs(m.id, as)} />);
+                            return (
+                              <div className="cp-content-actions" style={{ marginTop: 4, flexWrap: 'wrap' }}>
+                                {btn('as_is', 'As it is', 'Posted on its own: whole, its own sound - with Sam\'s logo, hook and end line')}
+                                {btn('montage', 'In a montage', 'Cut together with other clips, with music - with Sam\'s logo, hook and end line')}
+                                {!chosen && <span className="cp-muted" style={{ fontSize: 12 }}>{now ? '(its length decided)' : p && p.status === 'staged' ? '(made the old way - cut or another sound)' : '(30 s or less → montage)'}</span>}
+                              </div>
+                            );
+                          })()}
                           <div className="cp-content-actions" style={{ marginTop: 4 }}>
                             {byHand && (
                               <ConfirmButton className="cp-btn small ghost" label="✨ Add the magic"

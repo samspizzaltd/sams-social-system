@@ -422,3 +422,10 @@ CREATE TABLE IF NOT EXISTS seo_post_extras (
   location_name VARCHAR(120) NULL,
   created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 2026-12-13: the owner's button per video ("keep the old rule but with a
+-- button for every video to allow me to keep it as it is or go into
+-- montage"): 'as_is' = posted on its own, whole, with its own sound;
+-- 'montage' = into a montage whatever its length; NULL = the 15 Nov rule
+-- (his own uploads of 30 s or less go into montages). montage.isClip().
+ALTER TABLE media ADD COLUMN post_as VARCHAR(10) NULL;

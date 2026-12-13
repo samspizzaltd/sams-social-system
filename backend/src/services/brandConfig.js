@@ -43,6 +43,11 @@ const DEFAULTS = {
   // (services/publicRoute.js): 'wait' = they wait; 'drafts' = they land in
   // the owner's TikTok drafts and he posts them from the TikTok app.
   tiktok_route: 'wait',
+  // Owner, 13 Dec 2026: "when i add a video do not change the sound or
+  // duration on it" - a video posted on its own goes out whole, with its own
+  // sound (autopilot.js). Short ones still go into montages unless he presses
+  // "Keep as it is" on that video (media.post_as). 'false' = the old edits.
+  keep_videos_as_made: 'true',
   // Search & SEO agent (services/seo.js, owner 2026-12-13): search words go
   // into new captions; YouTube search tags and Sam's Instagram location stay
   // off until the owner turns them on; Claude calls for search work a month.

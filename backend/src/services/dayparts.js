@@ -171,9 +171,12 @@ function isFairouz(t) {
 }
 
 // One line for the owner (shown with the video in the Publish Queue).
-function label(daypart, publishSlots) {
+// opts.ownSound: a video kept with its own sound (autopilot keepAsMade) - no
+// Instagram track to name.
+function label(daypart, publishSlots, opts) {
   if (!valid(daypart)) return '';
   const times = slotsFor(parseWindows(publishSlots), daypart).map(windowLabel).join(' / ');
+  if (opts && opts.ownSound) return (daypart === 'morning' ? 'Morning post (' : 'Afternoon/evening post (') + times + ').';
   return daypart === 'morning'
     ? 'Morning post (' + times + '): a Fairouz song on Instagram.'
     : 'Afternoon/evening post (' + times + '): a trending sound on Instagram.';

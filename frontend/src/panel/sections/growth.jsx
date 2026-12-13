@@ -1069,7 +1069,8 @@ export function SettingsSection({ view }) {
       { key: 'auto_cycle_times', label: 'Auto-cycle times, Tbilisi (comma-separated HH:MM)', placeholder: '09:30' },
       { key: 'auto_cycle_days', label: 'Auto-cycle days (all, or e.g. Sun,Mon)', placeholder: 'all' },
       { key: 'publish_slots', label: 'Posting times, Tbilisi - windows, comma-separated (HH:MM-HH:MM, or one time HH:MM). One post per platform per window: Instagram at the start, then Facebook, TikTok, YouTube spread to the end. Before 12:00 = morning (Fairouz on Instagram), later = trending sound', placeholder: '09:30-10:00,12:45-13:00,16:00-19:00' },
-      { key: 'sound_mode', label: 'Sounds on autopilot edits (rotate = circulate the Sound Library, own = keep the sound each video came with)', placeholder: 'rotate' },
+      { key: 'keep_videos_as_made', label: 'Keep videos I add as I made them - a video posted on its own goes out whole with its own sound: no cuts, no other sound, no Instagram track; Sam\'s logo, the hook and the end line still go on (true / false). Short videos still go into montages unless you press "As it is" on that video in the Library', placeholder: 'true' },
+      { key: 'sound_mode', label: 'Sounds on autopilot edits, only when the setting above is false (rotate = circulate the Sound Library, own = keep the sound each video came with)', placeholder: 'rotate' },
       { key: 'autoprep_buffer', label: 'Prepared videos allowed to wait for your review at once', placeholder: '5' }
     ];
     return (

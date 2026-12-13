@@ -57,7 +57,25 @@ const ANALYZE_BLOCKS_WRITING_MS = 30 * 60 * 1000;
 // of the owner's (not a harvested repost) is montage material: it is never
 // written up and posted alone, and its own few seconds of audio (mostly
 // kitchen noise) stay out of the sound circulation.
-const { montageOn, analysedSeconds, isClip } = montage;
+const { montageOn, analysedSeconds, isClip, keepAsMade } = montage;
+
+// A video the owner adds that is posted on its own is kept as he made it
+// (owner, 13 Dec 2026: "when i add a video do not change the sound or duration
+// on it like the last video i just uploaded"; setting keep_videos_as_made,
+// default on - and always when he pressed "Keep as it is" for it, post_as):
+//  - the whole video at its full length: no cuts, no held closing shot, and
+//    YouTube gets the same video instead of its own shorter cut;
+//  - its own sound on every platform: no circulated sound, no Fairouz or
+//    trending track on Instagram (a silent video stays silent).
+// The hook, the end line and Sam's logo still go on top. His own "Remake with
+// the next sound" for one video still wins for its sound - never its length.
+// The writer is told the same, and the code enforces it either way.
+const wholeVideo = (analysis) => {
+  const d = Number(analysis && analysis.duration) || 0;
+  return { cut_1_start: 0, cut_1_end: d, cut_2_start: -1, cut_2_end: -1, cut_3_start: -1, cut_3_end: -1, hold_end: 0 };
+};
+const YOUTUBE_WHOLE_BRIEF = '\nYOUTUBE: rule of the owner - YouTube posts the same whole video, no shorter cut of its own. ' +
+  'Set yt_best_start, yt_best_end, yt_next_1_start, yt_next_1_end, yt_next_2_start and yt_next_2_end to -1, and yt_question and yt_end_line to "".';
 
 const state = {
   loopTicks: 0,
@@ -239,8 +257,8 @@ async function saveAnalysis(payload) {
   };
 
   const cfg = await brandConfig.get();
-  const mrow = await db.query('SELECT kind, note FROM media WHERE id = ?', [mediaId]);
-  const clip = !!(mrow && mrow.length) && isClip(mrow[0].kind, mrow[0].note, analysis.duration, cfg);
+  const mrow = await db.query('SELECT kind, note, post_as FROM media WHERE id = ?', [mediaId]);
+  const clip = !!(mrow && mrow.length) && isClip(mrow[0].kind, mrow[0].note, analysis.duration, cfg, mrow[0].post_as);
   // A montage clip's own audio does not join the circulation (see montageOn).
   if (clip && soundId) await db.query('UPDATE media SET circulate = 0 WHERE id = ?', [soundId]);
 
@@ -406,6 +424,10 @@ function copySchema(opts) {
 // The sound part of the writer's brief.
 function soundBrief(opts) {
   const o = opts.sound;
+  if (o.keep && o.keep.sound) {
+    return ['', 'SOUND - rule of the owner: videos he adds keep their own sound everywhere. sound_pick = "own"; ' +
+      'instagram_sound_pick = "none" (no track is added on Instagram). sound_reason = "".'].join('\n');
+  }
   const lines = ['', 'SOUND - pick ONE for this video (sound_pick):'];
   if (o.allowOwn) lines.push('- "own": keep the video\'s own audio' + (o.hasAudio ? '' : ' (this video is silent)'));
   for (const r of o.rotation) {
@@ -538,7 +560,8 @@ async function writeCopy(prep, media, opts) {
       'Write in English unless the style notes say otherwise.' +
       (cfg.music_notes ? ' Music approach (for context): ' + cfg.music_notes : '') +
       (searchWords ? '\n' + searchWords : '') +
-      (opts && opts.sound ? '\n' + editBrief(analysis, times) + '\n' + youtubeCut.editBrief(analysis.duration) + '\n' + soundBrief(opts) : '')
+      (opts && opts.sound ? '\n' + editBrief(analysis, times, opts.sound.keep) + '\n' +
+        (opts.sound.keep && opts.sound.keep.length ? YOUTUBE_WHOLE_BRIEF : youtubeCut.editBrief(analysis.duration)) + '\n' + soundBrief(opts) : '')
   });
 
   const out = await claude.generateJSON({ system, prompt: content, schema: copySchema(opts), maxTokens: 4000, effort: 'medium' });
@@ -585,8 +608,19 @@ function frameTimes(analysis, count) {
 // edit plan showing where to cut, when the text appears, when to reveal the
 // payoff, and how long to hold the closing shot", and three hook + end-line
 // pairs). The numbers are checked by cleanPlan() before anything uses them.
-function editBrief(analysis, times) {
+function editBrief(analysis, times, keep) {
   const d = Math.round((Number(analysis.duration) || 0) * 10) / 10;
+  if (keep && keep.length) {
+    return [
+      '',
+      'EDIT PLAN - the original video is ' + d + ' s long. Rule of the owner: videos he adds are posted WHOLE, at their full length - cut nothing.',
+      '- cut_1_start = 0 and cut_1_end = ' + d + '; cut_2_start, cut_2_end, cut_3_start and cut_3_end = -1; hold_end = 0.',
+      '- hook_start and hook_end - the hook shows for 1.5-3 s right at the start; end_line_start - when the end line and Sam\'s logo appear: in the last 2-4 s only (they cover the lower half of the picture).',
+      '- edit_plan_note: one short sentence for the owner - where the payoff is.',
+      'HOOK OPTIONS: hook + end_line are your BEST pair (they go into the video). alt_hook_1 + alt_end_line_1 and alt_hook_2 + alt_end_line_2 are two more, clearly different pairs. ' +
+        'Each end line pays off its own hook. Same rules for all six: max 6 words, no hashtags, no emoji.'
+    ].join('\n');
+  }
   return [
     '',
     'EDIT PLAN - the original video is ' + d + ' s long' + (times ? ' (the frame times are above)' : '') + '. Plan the edit:',
@@ -683,14 +717,14 @@ async function writeNext() {
 
   // The next analysed video - short clips wait for a montage instead (montageOn).
   const next = await db.query(
-    "SELECT p.*, m.kind AS m_kind, m.note AS m_note FROM media_prep p LEFT JOIN media m ON m.id = p.media_id" +
+    "SELECT p.*, m.kind AS m_kind, m.note AS m_note, m.post_as AS m_post_as FROM media_prep p LEFT JOIN media m ON m.id = p.media_id" +
     " WHERE p.status = 'analyzed' ORDER BY p.media_id ASC LIMIT 300"
   );
   const prep = (next || []).find((p) => {
     if (p.m_kind === 'montage') return false; // montages are planned by montage.js
     const s = analysedSeconds(p.analysis);
     // under 3 s = only ever montage material (kept for when montages are on)
-    return !isClip(p.m_kind, p.m_note, s, cfg) && (s === null || s >= MIN_SECONDS);
+    return !isClip(p.m_kind, p.m_note, s, cfg, p.m_post_as) && (s === null || s >= MIN_SECONDS);
   });
   if (!prep) return;
   const claim = await db.query("UPDATE media_prep SET status = 'writing' WHERE media_id = ? AND status = 'analyzed'", [prep.media_id]);
@@ -711,11 +745,21 @@ async function writeNext() {
     sounds: await recommendations.forArea('sounds')
   };
   const options = await soundOptions(prep, analysis, cfg, recs.sounds);
+  // Kept as he made it (keepAsMade): its own sound, unless the owner asked for
+  // the next sound for this video ("Remake with the next sound").
+  const keepLength = prep.m_post_as === 'as_is' || keepAsMade(cfg);
+  const keepSound = keepLength && prep.sound_choice !== 'rotated';
+  if (keepSound) {
+    options.allowOwn = true;
+    options.rotation = [];
+  }
+  options.keep = { length: keepLength, sound: keepSound };
   // Music by time of day (dayparts.js): this video is made for one part of the
-  // day; its Instagram post gets a Fairouz song (morning) or a trending sound.
+  // day; its Instagram post gets a Fairouz song (morning) or a trending sound -
+  // not when it keeps its own sound.
   const daypart = await dayparts.next();
   options.daypart = daypart;
-  options.trends = await dayparts.igTracks(daypart);
+  options.trends = keepSound ? [] : await dayparts.igTracks(daypart);
   const { copy, writer, picks } = await writeCopy(prep, media, { sound: options, recs });
 
   // The writer's sound pick, checked against what was offered. Without a
@@ -723,7 +767,9 @@ async function writeNext() {
   let choice = null;
   let sound = null;
   const offered = new Map(options.rotation.map((r) => [String(r.id), r]));
-  if (picks && picks.sound === 'own' && options.allowOwn) {
+  if (keepSound) {
+    choice = 'own'; // its own sound - a silent video stays silent, nothing is laid under it
+  } else if (picks && picks.sound === 'own' && options.allowOwn) {
     choice = 'own';
   } else if (picks && offered.has(picks.sound)) {
     choice = 'rotated';
@@ -751,24 +797,44 @@ async function writeNext() {
   if (!igTrend) igTrend = options.trends[0] || null;
   if (igTrend) copy.ig_audio = { audio_id: igTrend.audio_id, title: igTrend.title, artist: igTrend.artist, audio_type: igTrend.audio_type };
   copy.daypart = daypart;
-  const partLine = dayparts.label(daypart, cfg.publish_slots);
-  copy.sound_reason = [partLine, picks && picks.reason ? picks.reason : ''].filter(Boolean).join(' ');
+  const partLine = dayparts.label(daypart, cfg.publish_slots, { ownSound: keepSound });
+  if (keepSound) {
+    copy.own_sound = true;
+    copy.sound_reason = partLine + ' ' + (analysis.has_audio
+      ? 'Its own sound on every platform, as you made it - no track is added on Instagram either.'
+      : 'This video has no sound of its own and none was added (your rule) - you can still pick an Instagram sound when you approve it.');
+  } else {
+    copy.sound_reason = [partLine, picks && picks.reason ? picks.reason : ''].filter(Boolean).join(' ');
+  }
 
   // The writer's edit plan, checked (cleanPlan). Cuts and a held closing shot
-  // go to MagicCut as segments; the text times apply either way.
-  const plan = picks ? cleanPlan(picks.plan, analysis) : null;
+  // go to MagicCut as segments; the text times apply either way. A video kept
+  // as made is never cut or held - only its text times are used.
+  const plan = picks ? cleanPlan(keepLength ? Object.assign({}, picks.plan, wholeVideo(analysis)) : picks.plan, analysis) : null;
+  if (plan && keepLength) {
+    const full = round1(Number(analysis.duration) || plan.duration);
+    Object.assign(plan, {
+      cut: false, hold: 0, duration: full, segments: [{ from: 0, to: full }],
+      // Branded like every video (owner, 13 Dec 2026: "all video although
+      // needs to go to branding") - but the end card (end line + Sam's logo
+      // over the lower half) only covers the last 4 s of his video.
+      end_start: round1(Math.max(plan.end_start, full - 4)),
+      note: 'Nothing cut - the whole video at its full length, as you made it' + (full > 180 ? ' (the editor stops at 3:00)' : '') + '.'
+    });
+  }
+  if (keepLength) copy.full_length = true;
   if (plan) copy.edit_plan = plan;
   const params = {
     prep_media_id: prep.media_id,
     hook: copy.hook,
     end_line: copy.end_line,
     sound: choice,
-    duration: plan ? plan.duration : analysis.duration,
+    duration: keepLength ? analysis.duration : (plan ? plan.duration : analysis.duration),
     width: analysis.width,
     height: analysis.height,
     output_title: '✨ ' + cut(media.title || ('video #' + media.id), 120),
     ...(plan ? { hook_start: plan.hook_start, hook_end: plan.hook_end, end_start: plan.end_start } : {}),
-    ...(plan && (plan.cut || plan.hold > 0) ? { segments: plan.segments, hold: plan.hold } : {})
+    ...(plan && !keepLength && (plan.cut || plan.hold > 0) ? { segments: plan.segments, hold: plan.hold } : {})
   };
   const mediaIds = [prep.media_id].concat(sound ? [sound.id] : []).join(',');
   const job = await db.query(
@@ -782,7 +848,7 @@ async function writeNext() {
   // YouTube's own shorter cut, best shot first (youtubeCut.js) - only while
   // YouTube takes posts. The worker renders it right after the main edit.
   let ytJobId = null;
-  if (await youtubeCut.youtubeOn()) {
+  if (!keepLength && await youtubeCut.youtubeOn()) { // a video kept as made goes to YouTube whole
     const fromWriter = youtubeCut.planEdit(picks && picks.plan, analysis, plan);
     const ytPlan = fromWriter || youtubeCut.fallbackEdit(plan, analysis);
     if (ytPlan) {
@@ -1098,14 +1164,17 @@ async function moveDaypart(mediaId, daypart) {
   let copy = {};
   try { copy = JSON.parse(p.copy_json || '{}') || {}; } catch { copy = {}; }
   const cfg = await brandConfig.get();
-  const label = dayparts.label(part, cfg.publish_slots);
+  // A video kept with its own sound (keepAsMade) gets no Instagram track here
+  // either: its posts only move to the other windows.
+  const ownSound = !!copy.own_sound;
+  const label = dayparts.label(part, cfg.publish_slots, { ownSound });
   if (copy.daypart === part) {
     return { status: 200, body: { ok: true, moved: false, daypart: part, label, ig_audio: copy.ig_audio || null, retimed: [], back_to_review: [], stays } };
   }
 
   const parse = (t) => { try { return JSON.parse(t || '{}') || {}; } catch { return {}; } };
   const fits = (a) => !!(a && a.audio_id) && (part === 'morning' ? dayparts.isFairouz(a) : !dayparts.isFairouz(a));
-  const igPosts = movable.filter((q) => q.platform === 'instagram');
+  const igPosts = ownSound ? [] : movable.filter((q) => q.platform === 'instagram');
   // An approved Instagram post whose sound already belongs to the new part keeps it.
   const keep = igPosts.find((q) => approved(q) && fits(parse(q.post_options).ig_audio));
   const needsTrack = igPosts.some((q) => q !== keep);
@@ -1118,7 +1187,7 @@ async function moveDaypart(mediaId, daypart) {
   // The writer's own reason, kept from the first move on (a second move must
   // not stack "Before the move" lines).
   if (typeof copy.reason_before_move !== 'string') {
-    const oldLabel = from ? dayparts.label(from, cfg.publish_slots) : '';
+    const oldLabel = from ? dayparts.label(from, cfg.publish_slots, { ownSound }) : '';
     let original = String(copy.sound_reason || '').trim();
     if (oldLabel && original.startsWith(oldLabel)) original = original.slice(oldLabel.length).trim();
     copy.reason_before_move = original;
@@ -1128,7 +1197,7 @@ async function moveDaypart(mediaId, daypart) {
   const movedLine = shown
     ? 'Moved here by the owner - Instagram: "' + (shown.title || shown.audio_id) + '".'
     : igPosts.length ? 'Moved here by the owner - no approved ' + kind + ' is free, pick one when you approve.' : 'Moved here by the owner.';
-  copy.sound_reason = [label, movedLine, rest ? 'Before the move: ' + rest : ''].filter(Boolean).join(' ');
+  copy.sound_reason = [label, movedLine, rest ? (ownSound ? rest : 'Before the move: ' + rest) : ''].filter(Boolean).join(' ');
   copy.daypart = part;
   const upd = await db.query("UPDATE media_prep SET copy_json = ? WHERE media_id = ? AND status = 'staged'", [JSON.stringify(copy), mediaId]);
   if (upd === null) return { status: 503, error: 'Database unavailable' };
@@ -1139,7 +1208,7 @@ async function moveDaypart(mediaId, daypart) {
   let trackUsed = false;
   for (const q of movable) {
     const opts = parse(q.post_options);
-    if (q.platform === 'instagram' && q !== keep) {
+    if (!ownSound && q.platform === 'instagram' && q !== keep) {
       // the new part's track at the same levels
       const old = opts.ig_audio || {};
       if (track) {
@@ -1177,6 +1246,114 @@ async function moveDaypart(mediaId, daypart) {
     (retimed.length ? '; ' + retimed.length + ' approved post(s) re-timed' : '') +
     (backToReview.length ? '; the Instagram post is back in review (new sound)' : ''));
   return { status: 200, body: { ok: true, moved: true, daypart: part, label, ig_audio: copy.ig_audio || null, retimed, back_to_review: backToReview, stays } };
+}
+
+// The owner's button for one video (13 Dec 2026: "keep the old rule but with
+// a button for every video to allow me to keep it as it is or go into
+// montage"). Stored on the video (media.post_as) so it holds whatever stage
+// the video is at; as = 'as_is' | 'montage':
+//  - 'as_is': posted on its own, whole, with its own sound. Waiting in the
+//    montage pool: it is written up alone next. Inside a montage still waiting
+//    for review: that montage is taken apart (its other clips go back to the
+//    pool for the next one). Already made alone the old way (cut, another
+//    sound, an Instagram track): it is made again, as it is.
+//  - 'montage': it joins the montage pool; its own version waiting for review
+//    is withdrawn.
+// Posts the owner already approved, or that are out, are never touched - the
+// change is refused then.
+const OUT_STATES = "('approved_publishing','publishing','published','unknown','in_drafts')";
+
+async function setPostAs(mediaId, as) {
+  if (as !== 'as_is' && as !== 'montage') return { status: 400, error: 'as must be "as_is" or "montage"' };
+  const m = await db.query('SELECT id, kind, post_as FROM media WHERE id = ?', [mediaId]);
+  if (m === null) return { status: 503, error: 'Database unavailable' };
+  if (!m.length) return { status: 404, error: 'No such video' };
+  if (m[0].kind !== 'video') return { status: 400, error: 'Only videos in the Library have this choice' };
+  const cfg = await brandConfig.get();
+  if (as === 'montage' && !montageOn(cfg)) return { status: 409, error: 'Montages are switched off (setting montage_enabled)' };
+  const rows = await db.query('SELECT * FROM media_prep WHERE media_id = ?', [mediaId]);
+  if (rows === null) return { status: 503, error: 'Database unavailable' };
+  const p = rows[0] || null;
+  const seconds = p ? analysedSeconds(p.analysis) : null;
+  if (as === 'as_is' && seconds !== null && seconds < MIN_SECONDS) {
+    return { status: 409, error: 'This video is shorter than ' + MIN_SECONDS + ' seconds - Instagram and TikTok refuse it on its own, so it can only go into a montage' };
+  }
+  if (p && ['writing', 'rendering', 'analyzing'].includes(p.status)) {
+    return { status: 409, error: 'This video is being worked on right now - try again in a few minutes' };
+  }
+  const outCount = async (id) => {
+    const r = await db.query('SELECT COUNT(*) AS n FROM publish_queue WHERE prep_media_id = ? AND status IN ' + OUT_STATES, [id]);
+    return r === null ? null : Number(r[0].n) || 0;
+  };
+  const save = () => db.query('UPDATE media SET post_as = ? WHERE id = ?', [as, mediaId]);
+  let done;
+
+  if (p && p.status === 'in_montage') {
+    if (as === 'montage') {
+      done = 'It is already in a montage.';
+    } else {
+      // Taken out of its montage: the montage is taken apart.
+      const mid = Number(p.montage_id);
+      const mp = mid ? await db.query('SELECT status FROM media_prep WHERE media_id = ?', [mid]) : [];
+      if (mp === null) return { status: 503, error: 'Database unavailable' };
+      if (mp.length && ['writing', 'rendering'].includes(mp[0].status)) {
+        return { status: 409, error: 'The montage with this video is being made right now - try again when it is ready' };
+      }
+      const n = mid ? await outCount(mid) : 0;
+      if (n === null) return { status: 503, error: 'Database unavailable' };
+      if (n > 0) return { status: 409, error: 'The montage with this video is already approved or out - the video stays in it' };
+      if ((await save()) === null) return { status: 503, error: 'Database unavailable' }; // first, so the planner never takes it again
+      if (mid) {
+        await montage.dissolve(mid, 'taken apart by the owner: video #' + mediaId + ' posts on its own');
+      } else {
+        await db.query("UPDATE media_prep SET status = 'analyzed', montage_id = NULL WHERE media_id = ? AND status = 'in_montage'", [mediaId]);
+      }
+      done = 'Taken out of its montage - it is made on its own, as it is; the other clips go into the next montage.';
+    }
+  } else if (p && p.status === 'staged') {
+    const n = await outCount(mediaId);
+    if (n === null) return { status: 503, error: 'Database unavailable' };
+    let copy = {};
+    try { copy = JSON.parse(p.copy_json || '{}') || {}; } catch { copy = {}; }
+    if (as === 'montage') {
+      if (n > 0) return { status: 409, error: 'Some posts of this video are already approved or out - it cannot go into a montage now' };
+      if ((await save()) === null) return { status: 503, error: 'Database unavailable' };
+      await db.query(
+        "UPDATE publish_queue SET status = 'dropped', error = 'moved into a montage by the owner' WHERE prep_media_id = ? AND status IN ('pending_review','failed')",
+        [mediaId]
+      );
+      const hasFrames = fs.existsSync(path.join(PREP_DIR, String(mediaId)));
+      await db.query(
+        'UPDATE media_prep SET status = ?, render_job_id = NULL, output_media_id = NULL, yt_render_job_id = NULL, yt_output_media_id = NULL, error = NULL WHERE media_id = ?',
+        [p.analysis && hasFrames ? 'analyzed' : 'queued', mediaId]
+      );
+      done = 'Its waiting posts were withdrawn - it goes into the next montage.';
+    } else if (copy.full_length && copy.own_sound) {
+      if ((await save()) === null) return { status: 503, error: 'Database unavailable' };
+      done = 'It is already made as it is - whole, with its own sound.';
+    } else {
+      if (n > 0) {
+        if ((await save()) === null) return { status: 503, error: 'Database unavailable' };
+        done = 'Saved for next time - some of its posts are already approved or out, so this version stays.';
+      } else {
+        if ((await save()) === null) return { status: 503, error: 'Database unavailable' };
+        const r = await prepareAgain(mediaId); // its own sound, whole (writeNext)
+        if (r.error) return r;
+        done = 'It is being made again as it is - whole, with its own sound. Its waiting posts were withdrawn.';
+      }
+    }
+  } else {
+    // Not prepared yet, waiting (in the pool or for its turn), failed or skipped.
+    if ((await save()) === null) return { status: 503, error: 'Database unavailable' };
+    if (as === 'as_is' && p) {
+      // its own sound, unless he asks for another one later
+      await db.query("UPDATE media_prep SET sound_choice = NULL WHERE media_id = ? AND sound_choice = 'rotated' AND status IN ('queued','analyzed')", [mediaId]);
+    }
+    done = as === 'as_is' ? 'It will be posted on its own, as it is - whole, with its own sound.' : 'It goes into a montage with other clips.';
+    if (p && p.status === 'skipped') done += ' (It is marked "Don\'t post" - press Prepare again if you want it posted.)';
+  }
+  note('video #' + mediaId + ': the owner chose ' + (as === 'as_is' ? '"keep as it is"' : '"into a montage"'));
+  return { status: 200, body: { ok: true, post_as: as, done } };
 }
 
 async function skip(mediaId) {
@@ -1474,7 +1651,7 @@ async function listPreps() {
   const rows = await db.query(
     "SELECT p.media_id, p.status, p.error, p.writer, p.sound_choice, p.sound_media_id, p.own_sound_id, p.output_media_id, p.montage_id," +
     " p.yt_render_job_id, p.yt_output_media_id," +
-    " p.copy_json, p.analysis, p.updated_at, m.title AS media_title, m.kind AS media_kind, m.note AS media_note," +
+    " p.copy_json, p.analysis, p.updated_at, m.title AS media_title, m.kind AS media_kind, m.note AS media_note, m.post_as AS post_as," +
     " s.title AS sound_title, s.url_path AS sound_url" +
     " FROM media_prep p LEFT JOIN media m ON m.id = p.media_id LEFT JOIN media s ON s.id = p.sound_media_id" +
     " ORDER BY p.media_id DESC LIMIT 300"
@@ -1482,15 +1659,33 @@ async function listPreps() {
   if (!rows) return rows;
   const cfg = await brandConfig.get();
   // clip = a short upload kept for a montage (the Library says so)
-  return rows.map(({ media_note: n, ...r }) => ({ ...r, clip: isClip(r.media_kind, n, analysedSeconds(r.analysis), cfg) }));
+  return rows.map(({ media_note: n, ...r }) => {
+    const clip = isClip(r.media_kind, n, analysedSeconds(r.analysis), cfg, r.post_as);
+    return { ...r, clip, post_mode: postMode(r, clip, cfg) };
+  });
+}
+
+// What the Library ticks on a video's "As it is / In a montage" buttons when
+// the owner has not pressed one: what the system really does with it. A
+// version already made the old way (cut, another sound) ticks neither.
+function postMode(r, clip, cfg) {
+  if (r.status === 'in_montage' || (clip && r.status === 'analyzed')) return 'montage';
+  if (r.status === 'staged') {
+    let c = {};
+    try { c = JSON.parse(r.copy_json || '{}') || {}; } catch { c = {}; }
+    return !c.montage && c.full_length && c.own_sound ? 'as_is' : null;
+  }
+  if (['analyzed', 'writing', 'rendering'].includes(r.status) && !clip) return keepAsMade(cfg) ? 'as_is' : null;
+  return null;
 }
 
 module.exports = {
   isOn, setOn, workerSeen, nextFreeSlot, parseSlots, connectedPlatforms, libraryWaiting,
-  saveAnalysis, onJobStatus, prepareAgain, usePair, moveDaypart, skip, forgetFrames,
+  saveAnalysis, onJobStatus, prepareAgain, usePair, moveDaypart, skip, setPostAs, forgetFrames,
   start, status, health, listPreps, handStaged, PREP_DIR,
   tick, // exported for the test harness
   fitToSchedule, // test harness
   _preparingCount: preparingCount, // test harness
-  _cleanPlan: cleanPlan // test harness
+  _cleanPlan: cleanPlan, // test harness
+  _writeNext: writeNext // test harness
 };

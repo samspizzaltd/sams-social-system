@@ -92,6 +92,17 @@ router.post('/prep/:mediaId/daypart', async (req, res) => {
   res.json(r.body);
 });
 
+// PUT /api/media/:id/post-as {as: 'as_is'|'montage'} - the owner's button for
+// one video: posted on its own as he made it, or into a montage
+// (autopilot.setPostAs, 13 Dec 2026).
+router.put('/media/:id/post-as', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: 'Invalid video id' });
+  const r = await autopilot.setPostAs(id, req.body && req.body.as);
+  if (r.error) return res.status(r.status).json({ error: r.error });
+  res.json(r.body);
+});
+
 // POST /api/prep/:mediaId/skip - never prepare or post this video
 router.post('/prep/:mediaId/skip', async (req, res) => {
   const id = Number(req.params.mediaId);

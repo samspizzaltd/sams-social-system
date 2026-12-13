@@ -56,6 +56,14 @@ function note(msg) {
 function montageOn(cfg) {
   return String((cfg && cfg.montage_enabled) || 'true').trim().toLowerCase() !== 'false';
 }
+// Owner, 13 Dec 2026: "when i add a video do not change the sound or duration
+// on it" (setting keep_videos_as_made, default on) - a video posted on its own
+// keeps its own sound and full length (autopilot.js). Montages stay ("keep the
+// old rule but with a button for every video to allow me to keep it as it is
+// or go into montage"): media.post_as, see isClip().
+function keepAsMade(cfg) {
+  return String((cfg && cfg.keep_videos_as_made) || 'true').trim().toLowerCase() !== 'false';
+}
 // 30 s: phone clips run long sometimes (the 14 Nov batch had a 25 s one) and
 // the owner wants every clip in a montage, never posted alone.
 const CLIP_MAX_DEFAULT = 30;
@@ -76,16 +84,22 @@ function analysedSeconds(analysis) {
   return Number.isFinite(d) ? d : null;
 }
 // kind/note of the library video + its measured length -> montage material?
-function isClip(kind, note_, seconds, cfg) {
-  return montageOn(cfg) && kind === 'video' && !/^harvest:/.test(String(note_ || '')) &&
-    seconds !== null && seconds <= clipMaxSeconds(cfg);
+// postAs = the owner's button for this video (media.post_as, 13 Dec 2026):
+// 'as_is' = never - it is posted on its own, as he made it; 'montage' =
+// always, whatever its length (a montage takes 0.8-3.5 s of each clip);
+// null = the 15 Nov rule: his own uploads up to clipMaxSeconds.
+function isClip(kind, note_, seconds, cfg, postAs) {
+  if (!montageOn(cfg) || kind !== 'video' || seconds === null || seconds === undefined) return false;
+  if (postAs === 'as_is') return false;
+  if (postAs === 'montage') return true;
+  return !/^harvest:/.test(String(note_ || '')) && seconds <= clipMaxSeconds(cfg);
 }
 
 // ---------- the clips waiting, and the music ----------
 
 async function waitingClips(cfg) {
   const rows = await db.query(
-    "SELECT p.media_id, p.analysis, m.kind, m.note, m.title, m.ai_summary, m.ai_tags, m.created_at" +
+    "SELECT p.media_id, p.analysis, m.kind, m.note, m.post_as, m.title, m.ai_summary, m.ai_tags, m.created_at" +
     " FROM media_prep p JOIN media m ON m.id = p.media_id WHERE p.status = 'analyzed' ORDER BY p.media_id ASC LIMIT 500"
   );
   if (rows === null) return null;
@@ -100,12 +114,13 @@ async function waitingClips(cfg) {
       frame_times: Array.isArray(a.frame_times) ? a.frame_times : null,
       kind: r.kind,
       note: r.note,
+      post_as: r.post_as || null,
       title: cut(r.title, 120),
       summary: cut(r.ai_summary, 300),
       tags: cut(r.ai_tags, 200),
       created_at: r.created_at
     };
-  }).filter((c) => isClip(c.kind, c.note, c.duration, cfg) && c.duration >= MIN_PART + 0.05 && framesOf(c.media_id).length);
+  }).filter((c) => isClip(c.kind, c.note, c.duration, cfg, c.post_as) && c.duration >= MIN_PART + 0.05 && framesOf(c.media_id).length);
 }
 
 function framesOf(mediaId) {
@@ -847,7 +862,7 @@ async function onRenderFailed(montageId, error) {
 async function sweep(cfg) {
   if (!montageOn(cfg)) return;
   const singles = await db.query(
-    "SELECT p.media_id, p.analysis, m.kind, m.note FROM media_prep p JOIN media m ON m.id = p.media_id" +
+    "SELECT p.media_id, p.analysis, m.kind, m.note, m.post_as FROM media_prep p JOIN media m ON m.id = p.media_id" +
     " WHERE p.status = 'staged' AND m.kind = 'video' AND m.created_at >= ?" +
     " AND NOT EXISTS (SELECT 1 FROM publish_queue q WHERE q.prep_media_id = p.media_id" +
     "   AND q.status IN ('approved_publishing','publishing','published','unknown','in_drafts'))",
@@ -855,7 +870,7 @@ async function sweep(cfg) {
   );
   let back = 0;
   for (const s of singles || []) {
-    if (!isClip(s.kind, s.note, analysedSeconds(s.analysis), cfg) || !framesOf(s.media_id).length) continue;
+    if (!isClip(s.kind, s.note, analysedSeconds(s.analysis), cfg, s.post_as) || !framesOf(s.media_id).length) continue;
     await db.query(
       "UPDATE publish_queue SET status = 'dropped', error = 'this clip goes into a montage instead' WHERE prep_media_id = ? AND status IN ('pending_review','failed')",
       [s.media_id]
@@ -867,13 +882,13 @@ async function sweep(cfg) {
     if (r && r.affectedRows) back++;
   }
   const short = await db.query(
-    "SELECT p.media_id, p.analysis, m.kind, m.note FROM media_prep p JOIN media m ON m.id = p.media_id" +
+    "SELECT p.media_id, p.analysis, m.kind, m.note, m.post_as FROM media_prep p JOIN media m ON m.id = p.media_id" +
     " WHERE p.status = 'skipped' AND p.error LIKE 'Too short%' AND m.kind = 'video' AND m.created_at >= ?",
     [MONTAGE_ERA]
   );
   for (const s of short || []) {
     const sec = analysedSeconds(s.analysis);
-    if (sec === null || sec < MIN_PART + 0.05 || !isClip(s.kind, s.note, sec, cfg) || !framesOf(s.media_id).length) continue;
+    if (sec === null || sec < MIN_PART + 0.05 || !isClip(s.kind, s.note, sec, cfg, s.post_as) || !framesOf(s.media_id).length) continue;
     const r = await db.query("UPDATE media_prep SET status = 'analyzed', error = NULL WHERE media_id = ? AND status = 'skipped'", [s.media_id]);
     if (r && r.affectedRows) back++;
   }
@@ -890,7 +905,7 @@ async function counts(cfg) {
 }
 
 module.exports = {
-  montageOn, clipMaxSeconds, analysedSeconds, isClip, MONTAGE_ERA,
+  montageOn, keepAsMade, clipMaxSeconds, analysedSeconds, isClip, MONTAGE_ERA,
   planNext, release, dissolve, isMontage, onRenderFailed, sweep, counts, resoundOldOnce, dedupeMusicOnce, newSounds,
   MIN_CLIPS, MAX_CLIPS,
   _cleanPlan: cleanPlan, // tests
