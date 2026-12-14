@@ -58,6 +58,19 @@ router.post('/prep/:mediaId/again', async (req, res) => {
   res.json(r.body);
 });
 
+// POST /api/prep/:mediaId/make {sound_id?, caption?, platforms?} - the owner
+// makes a video himself with what he uploaded: one of his sounds under it
+// (its own sound muted) and/or his own caption on the platforms he ticked
+// (the Stage form). Back in his review queue when ready (autopilot.makeWith).
+router.post('/prep/:mediaId/make', async (req, res) => {
+  const id = Number(req.params.mediaId);
+  if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: 'Invalid video id' });
+  const b = req.body || {};
+  const r = await autopilot.makeWith(id, { soundId: b.sound_id, caption: b.caption, platforms: b.platforms });
+  if (r.error) return res.status(r.status).json({ error: r.error });
+  res.json(r.body);
+});
+
 // POST /api/prep/:mediaId/new-sounds - a montage gets new music and a new
 // Instagram track (same cut and text) and comes back for review (montage.js).
 // {music: 'upbeat'}: only the music changes, to an upbeat track.

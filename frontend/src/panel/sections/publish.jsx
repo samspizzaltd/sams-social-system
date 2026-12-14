@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import api from '../api';
-import { ErrorBox, Loading, ConfirmButton, PLATFORM_NAME, fmtSlot } from './core';
+import { ErrorBox, Loading, ConfirmButton, PLATFORM_NAME, fmtSlot, SoundPick, soundLength } from './core';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:3000';
 // MySQL dateStrings ("YYYY-MM-DD HH:MM:SS") are not parseable on every
@@ -47,13 +47,15 @@ function planText(plan) {
     ' · ' + sec(plan.duration) + ' in total';
 }
 
-function MagicNote({ prep, busy, onRemake, onUsePair, onMove, onPostAs }) {
+function MagicNote({ prep, busy, onRemake, onUsePair, onMove, onPostAs, sounds, onMakeWith }) {
   const copy = parseJson(prep.copy_json) || {};
   const options = Array.isArray(copy.hook_options) ? copy.hook_options : [];
   const chosen = Number(copy.chosen_pair || 0);
-  const sound = prep.sound_choice === 'rotated'
-    ? 'circulated sound "' + (prep.sound_title || 'sound #' + prep.sound_media_id) + '"'
-    : 'its own sound';
+  const sound = copy.chosen_sound
+    ? 'your sound "' + (copy.chosen_sound.title || prep.sound_title || 'sound #' + copy.chosen_sound.id) + '" (its own sound muted)'
+    : prep.sound_choice === 'rotated'
+      ? 'circulated sound "' + (prep.sound_title || 'sound #' + prep.sound_media_id) + '"'
+      : 'its own sound';
   return (
     <div className="cp-magic-note">
       {copy.what_it_shows && <div><strong>What it shows:</strong> {copy.what_it_shows}</div>}
@@ -165,6 +167,14 @@ function MagicNote({ prep, busy, onRemake, onUsePair, onMove, onPostAs }) {
               label="🎬 Put it into a montage instead" confirmLabel="Withdraw the posts below and use it in a montage?"
               onConfirm={() => onPostAs(prep.media_id, 'montage')} />
           )}
+        </div>
+      )}
+      {prep.status === 'staged' && onMakeWith && (sounds || []).length > 0 && (
+        // the owner's own sound (14 Dec 2026), the video's sound muted under it
+        <div style={{ marginTop: 6 }}>
+          <span className="cp-muted">{copy.montage ? 'Or cut it to one of your own sounds:' : 'Or make it with one of your own sounds (its own sound is muted):'}</span>
+          <SoundPick sounds={sounds} busy={busy} label={copy.montage ? 'Use this music' : 'Remake with this sound'}
+            confirmLabel="Replace the posts below?" onUse={(sid) => onMakeWith(prep.media_id, sid)} />
         </div>
       )}
       {prep.status !== 'staged' && <div className="cp-muted">A new version is being made ({prep.status})…</div>}
@@ -346,11 +356,12 @@ const publicIfAllowed = (options) => (Array.isArray(options) && options.includes
 export function PublishQueue() {
   const [queue, setQueue] = useState(null);
   const [media, setMedia] = useState([]);
+  const [sounds, setSounds] = useState([]); // the owner's Sound Library (the Stage form + review cards)
   const [content, setContent] = useState([]);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(0);
-  const [form, setForm] = useState({ media_id: '', caption: '', instagram: true, facebook_page: false, tiktok: false, youtube: false });
+  const [form, setForm] = useState({ media_id: '', sound_id: '', caption: '', instagram: true, facebook_page: false, tiktok: false, youtube: false });
   // TikTok approve sheet: TikTok's rules require showing the creator info and
   // letting the owner pick privacy + interaction settings per post. Through the
   // business interface every post is public, so "Everyone (public)" is preset.
@@ -408,7 +419,11 @@ export function PublishQueue() {
         clearTimeout(pollRef.current);
         pollRef.current = setTimeout(load, 30000);
       });
-    api.get('/api/media').then((r) => { if (aliveRef.current) setMedia(r.data.media.filter((m) => m.url_path && (m.kind === 'rendered' || m.kind === 'video'))); }).catch(() => {});
+    api.get('/api/media').then((r) => {
+      if (!aliveRef.current) return;
+      setMedia(r.data.media.filter((m) => m.url_path && (m.kind === 'rendered' || m.kind === 'video')));
+      setSounds(r.data.media.filter((m) => m.url_path && m.kind === 'sound'));
+    }).catch(() => {});
     api.get('/api/content?status=approved').then((r) => { if (aliveRef.current) setContent(r.data.content); }).catch(() => {});
     api.get('/api/trend-sounds?status=approved').then((r) => { if (aliveRef.current) setIgTrends(r.data.sounds || []); }).catch(() => {});
     api.get('/api/autopilot').then((r) => { if (aliveRef.current) setSystemOn(!!r.data.enabled); }).catch(() => {});
@@ -443,6 +458,26 @@ export function PublishQueue() {
     const tooLong = platforms.find((p) => form.caption.length > CAPTION_LIMIT[p]);
     if (tooLong) {
       setError('Caption is ' + form.caption.length + ' characters - too long for ' + tooLong + ' (max ' + CAPTION_LIMIT[tooLong] + '). Shorten it or untick that platform.');
+      return;
+    }
+    // With one of his sounds, or a Library upload (owner, 14 Dec 2026: every
+    // video is branded): the video is made first - the whole video, his sound
+    // under it (its own sound muted) or its own, Sam's logo, hook and end
+    // line - and comes back here with his caption on the platforms he ticked.
+    const chosenVideo = media.find((m) => String(m.id) === String(form.media_id));
+    if (form.sound_id || (chosenVideo && chosenVideo.kind === 'video')) {
+      setStaging(true);
+      try {
+        const r = await api.post(`/api/prep/${form.media_id}/make`, {
+          sound_id: form.sound_id ? Number(form.sound_id) : null, caption: form.caption, platforms
+        });
+        setNotice((r.data && r.data.done) || 'It is being made - it appears in the review queue when ready.');
+        setForm((f) => ({ ...f, media_id: '', sound_id: '', caption: '', instagram: true, facebook_page: false, tiktok: false, youtube: false }));
+      } catch (err) {
+        setError(err.response?.data?.error || err.message);
+      }
+      setStaging(false);
+      load();
       return;
     }
     setStaging(true);
@@ -649,6 +684,21 @@ export function PublishQueue() {
     try {
       await api.post(`/api/prep/${mediaId}/use-pair`, { pair });
       setNotice('Re-editing with that hook - the new version replaces the posts waiting for review and appears here when ready (a few minutes, the video worker on your PC must be running).');
+      load();
+    } catch (err) {
+      setError(err.response?.data?.error || err.message);
+    } finally {
+      setBusy(0);
+    }
+  };
+
+  // One of his own sounds for a video on its card (14 Dec 2026): made again
+  // with it, the video's own sound muted; a montage is cut to it.
+  const makeWith = async (mediaId, soundId) => {
+    setBusy(-mediaId); setError(null); setNotice(null);
+    try {
+      const r = await api.post(`/api/prep/${mediaId}/make`, { sound_id: soundId });
+      setNotice((r.data && r.data.done) || 'It is being made with your sound - it replaces the posts below when ready.');
       load();
     } catch (err) {
       setError(err.response?.data?.error || err.message);
@@ -1282,6 +1332,15 @@ export function PublishQueue() {
                 {media.map((m) => <option key={m.id} value={m.id}>#{m.id} {m.title || m.kind}</option>)}
               </select>
             </label>
+            <label>Sound
+              <select value={form.sound_id} onChange={(e) => setForm({ ...form, sound_id: e.target.value })}>
+                <option value="">— the video's own sound —</option>
+                {sounds.map((s) => {
+                  const len = soundLength(s);
+                  return <option key={s.id} value={s.id}>🎵 #{s.id} {String(s.title || 'sound').slice(0, 60)}{len ? ' (' + len + ')' : ''}</option>;
+                })}
+              </select>
+            </label>
             <label>Copy caption from approved content
               <select onChange={(e) => useCaption(e.target.value)} defaultValue="">
                 <option value="">— optional —</option>
@@ -1307,6 +1366,22 @@ export function PublishQueue() {
               placeholder="Exactly what will appear under the post"
             />
           </label>
+          {(() => {
+            // what happens to this video when it is staged
+            const v = media.find((m) => String(m.id) === String(form.media_id));
+            const s = sounds.find((x) => String(x.id) === String(form.sound_id));
+            if (!v && !s) return null;
+            const makeFirst = !!s || (v && v.kind === 'video');
+            return (
+              <div className="cp-muted" style={{ margin: '6px 0' }}>
+                {s && <audio controls preload="none" src={API_BASE + s.url_path} style={{ height: 30, maxWidth: 320, display: 'block', marginBottom: 4 }} />}
+                {makeFirst
+                  ? <>It is made first: the whole video{s ? <> with your sound <strong>"{s.title || 'sound #' + s.id}"</strong> - <strong>its own sound muted</strong> (a shorter sound repeats)</> : ' with its own sound'}, Sam's logo, a hook and an end line.
+                    Then it appears in the review queue below with your caption (a few minutes - the video worker on your PC must be running).</>
+                  : 'This video is already made - it is staged as it is.'}
+              </div>
+            );
+          })()}
           <button className="cp-btn" type="submit" disabled={staging}>{staging ? 'Staging…' : 'Stage for review'}</button>
         </form>
       </div>
@@ -1352,7 +1427,7 @@ export function PublishQueue() {
                   </div>
                   <div>
                     {g.repost && <RepostNote rows={g.rows} />}
-                    {g.prep && !g.repost && <MagicNote prep={g.prep} busy={busy} onRemake={remake} onUsePair={usePair} onMove={moveDaypart} onPostAs={postAs} />}
+                    {g.prep && !g.repost && <MagicNote prep={g.prep} busy={busy} onRemake={remake} onUsePair={usePair} onMove={moveDaypart} onPostAs={postAs} sounds={sounds} onMakeWith={makeWith} />}
                     {g.ytPrep && !g.repost && <YouTubeCutNote prep={g.ytPrep} />}
                     {g.rows.map(renderRow)}
                     {renderGroupSheet(g)}

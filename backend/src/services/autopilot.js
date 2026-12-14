@@ -422,7 +422,22 @@ function copySchema(opts) {
 }
 
 // The sound part of the writer's brief.
+// His own sound / his own caption (makeWith) come first; otherwise the
+// autopilot's sound rules (soundBriefAuto).
 function soundBrief(opts) {
+  const o = opts.sound;
+  const owner = o.ownerCaption
+    ? '\nCAPTION - the owner wrote the caption for this post himself and it is used as written: "' + cut(o.ownerCaption, 600) +
+      '". Write the hook and the end line so they fit it.'
+    : '';
+  if (o.picked) {
+    return '\nSOUND - the owner chose the sound for this video himself: "' + o.picked.title + '" (it replaces the video\'s own sound). ' +
+      'sound_pick = "' + o.picked.id + '"; instagram_sound_pick = "none". sound_reason = "". Write the hook and the end line so they fit this sound too.' + owner;
+  }
+  return soundBriefAuto(opts) + owner;
+}
+
+function soundBriefAuto(opts) {
   const o = opts.sound;
   if (o.keep && o.keep.sound) {
     return ['', 'SOUND - rule of the owner: videos he adds keep their own sound everywhere. sound_pick = "own"; ' +
@@ -713,15 +728,19 @@ async function writeNext() {
   const cfg = await brandConfig.get();
   const buffer = Math.max(1, Math.min(30, Number(cfg.autoprep_buffer) || 5));
   const inFlight = await preparingCount();
-  if (inFlight === null || inFlight >= buffer) return;
+  if (inFlight === null) return;
+  // The review buffer holds back the autopilot's own videos - never one the
+  // owner asked for himself (his sound / his post, makeWith()): those go first.
+  const ownerOnly = inFlight >= buffer;
 
   // The next analysed video - short clips wait for a montage instead (montageOn).
   const next = await db.query(
     "SELECT p.*, m.kind AS m_kind, m.note AS m_note, m.post_as AS m_post_as FROM media_prep p LEFT JOIN media m ON m.id = p.media_id" +
-    " WHERE p.status = 'analyzed' ORDER BY p.media_id ASC LIMIT 300"
+    " WHERE p.status = 'analyzed' ORDER BY (p.picked_sound_id IS NOT NULL OR p.owner_post IS NOT NULL) DESC, p.media_id ASC LIMIT 300"
   );
   const prep = (next || []).find((p) => {
     if (p.m_kind === 'montage') return false; // montages are planned by montage.js
+    if (ownerOnly && !p.picked_sound_id && !p.owner_post) return false;
     const s = analysedSeconds(p.analysis);
     // under 3 s = only ever montage material (kept for when montages are on)
     return !isClip(p.m_kind, p.m_note, s, cfg, p.m_post_as) && (s === null || s >= MIN_SECONDS);
@@ -745,21 +764,38 @@ async function writeNext() {
     sounds: await recommendations.forArea('sounds')
   };
   const options = await soundOptions(prep, analysis, cfg, recs.sounds);
+  // The owner's own sound for this video (makeWith): laid under the whole
+  // video, its own sound muted - MagicCut mutes the video under any sound.
+  // Owner, 14 Dec 2026: "WHEN PICKING MY SOUND FROM THE MEDIA LIBRARY, IT
+  // SHOULD MUTE THE ORIGINAL SOUND OF THE VIDEO". A sound removed from the
+  // Library meanwhile = its own sound.
+  let picked = null;
+  if (prep.picked_sound_id) {
+    const ps = await db.query("SELECT id, title FROM media WHERE id = ? AND kind = 'sound' AND url_path IS NOT NULL", [prep.picked_sound_id]);
+    if (ps && ps.length) picked = { id: Number(ps[0].id), title: ps[0].title || 'sound #' + ps[0].id };
+  }
+  const ownerPost = parseOwnerPost(prep.owner_post);
   // Kept as he made it (keepAsMade): its own sound, unless the owner asked for
-  // the next sound for this video ("Remake with the next sound").
+  // the next sound for this video ("Remake with the next sound") or his own.
   const keepLength = prep.m_post_as === 'as_is' || keepAsMade(cfg);
-  const keepSound = keepLength && prep.sound_choice !== 'rotated';
+  const keepSound = keepLength && !picked && prep.sound_choice !== 'rotated';
   if (keepSound) {
     options.allowOwn = true;
     options.rotation = [];
   }
+  if (picked) {
+    options.allowOwn = false;
+    options.rotation = [{ id: picked.id, title: picked.title, from: '', uses: 0, ig_posts: 0, ig_avg_views: null }];
+  }
+  options.picked = picked;
+  options.ownerCaption = ownerPost ? ownerPost.caption : '';
   options.keep = { length: keepLength, sound: keepSound };
   // Music by time of day (dayparts.js): this video is made for one part of the
   // day; its Instagram post gets a Fairouz song (morning) or a trending sound -
   // not when it keeps its own sound.
   const daypart = await dayparts.next();
   options.daypart = daypart;
-  options.trends = keepSound ? [] : await dayparts.igTracks(daypart);
+  options.trends = keepSound || picked ? [] : await dayparts.igTracks(daypart);
   const { copy, writer, picks } = await writeCopy(prep, media, { sound: options, recs });
 
   // The writer's sound pick, checked against what was offered. Without a
@@ -769,6 +805,9 @@ async function writeNext() {
   const offered = new Map(options.rotation.map((r) => [String(r.id), r]));
   if (keepSound) {
     choice = 'own'; // its own sound - a silent video stays silent, nothing is laid under it
+  } else if (picked) {
+    choice = 'rotated'; // his sound, the video muted under it
+    sound = { id: picked.id, title: picked.title };
   } else if (picks && picks.sound === 'own' && options.allowOwn) {
     choice = 'own';
   } else if (picks && offered.has(picks.sound)) {
@@ -797,15 +836,19 @@ async function writeNext() {
   if (!igTrend) igTrend = options.trends[0] || null;
   if (igTrend) copy.ig_audio = { audio_id: igTrend.audio_id, title: igTrend.title, artist: igTrend.artist, audio_type: igTrend.audio_type };
   copy.daypart = daypart;
-  const partLine = dayparts.label(daypart, cfg.publish_slots, { ownSound: keepSound });
+  const partLine = dayparts.label(daypart, cfg.publish_slots, { ownSound: keepSound || !!picked });
   if (keepSound) {
     copy.own_sound = true;
     copy.sound_reason = partLine + ' ' + (analysis.has_audio
       ? 'Its own sound on every platform, as you made it - no track is added on Instagram either.'
       : 'This video has no sound of its own and none was added (your rule) - you can still pick an Instagram sound when you approve it.');
+  } else if (picked) {
+    copy.chosen_sound = { id: picked.id, title: picked.title };
+    copy.sound_reason = partLine + ' Your sound: "' + picked.title + '" - you chose it for this video. It plays on every platform with the video\'s own sound muted (no Instagram track is added).';
   } else {
     copy.sound_reason = [partLine, picks && picks.reason ? picks.reason : ''].filter(Boolean).join(' ');
   }
+  if (ownerPost) copy.owner_post = ownerPost; // his caption + platforms (stage())
 
   // The writer's edit plan, checked (cleanPlan). Cuts and a held closing shot
   // go to MagicCut as segments; the text times apply either way. A video kept
@@ -889,7 +932,10 @@ async function connectedPlatforms() {
 async function stage(prep, outputMediaId, opts) {
   const only = opts && Array.isArray(opts.only) ? opts.only : null;
   const copy = JSON.parse(prep.copy_json || '{}');
-  const platforms = (await connectedPlatforms()).filter((p) => !only || only.includes(p));
+  // His own post from the Stage form (makeWith): his caption, his platforms.
+  const own = copy.owner_post && typeof copy.owner_post === 'object' && copy.owner_post.caption ? copy.owner_post : null;
+  const ownPlatforms = own && Array.isArray(own.platforms) && own.platforms.length ? own.platforms : null;
+  const platforms = (await connectedPlatforms()).filter((p) => (!only || only.includes(p)) && (!ownPlatforms || ownPlatforms.includes(p)));
   // A platform where the owner already approved (or posted) the raw version
   // of this video meanwhile - or an earlier autopilot version of it (a remake
   // after some posts were approved) - gets no second copy.
@@ -914,10 +960,10 @@ async function stage(prep, outputMediaId, opts) {
     if (takenSet.has(platform)) continue;
     if (platform === 'youtube' && ytWaits) continue;
     const mediaId = platform === 'youtube' && prep.yt_output_media_id ? Number(prep.yt_output_media_id) : outputMediaId;
-    const caption = platform === 'youtube' ? copy.youtube_description : copy[platform];
+    const caption = own ? own.caption : platform === 'youtube' ? copy.youtube_description : copy[platform];
     if (!caption) continue;
     let postOpts = null;
-    if (platform === 'youtube') postOpts = JSON.stringify({ title: copy.youtube_title });
+    if (platform === 'youtube') postOpts = JSON.stringify({ title: copy.youtube_title || firstLine(own && own.caption) });
     const igAudio = platform === 'instagram' && copy.ig_audio && copy.ig_audio.audio_id ? copy.ig_audio : null;
     if (igAudio) {
       postOpts = JSON.stringify({
@@ -955,7 +1001,9 @@ async function stage(prep, outputMediaId, opts) {
     note('video #' + prep.media_id + ': ' + (staged.length ? 'its YouTube post is ready for your review' : 'YouTube cut finished - YouTube already has a post of it'));
     return;
   }
-  const err = platforms.length ? null : 'No platform is connected - connect one in Settings → Platform Connections, then press "Prepare again"';
+  const err = platforms.length ? null : ownPlatforms
+    ? 'None of the platforms you ticked (' + ownPlatforms.join(', ') + ') is connected - connect it in Settings → Platform Connections, then stage it again'
+    : 'No platform is connected - connect one in Settings → Platform Connections, then press "Prepare again"';
   await db.query('UPDATE media_prep SET error = ? WHERE media_id = ?', [err, prep.media_id]);
   const ytLater = ytWaits && platforms.includes('youtube') && !takenSet.has('youtube');
   note('video #' + prep.media_id + ': ready for your review on ' + (staged.length ? staged.join(', ') : 'no platform') +
@@ -1079,7 +1127,7 @@ async function prepareAgain(mediaId, sound) {
   const hasFrames = fs.existsSync(path.join(PREP_DIR, String(mediaId)));
   const nextStatus = p.analysis && hasFrames ? 'analyzed' : 'queued';
   await db.query(
-    'UPDATE media_prep SET status = ?, sound_choice = ?, render_job_id = NULL, output_media_id = NULL, yt_render_job_id = NULL, yt_output_media_id = NULL, error = NULL WHERE media_id = ?',
+    'UPDATE media_prep SET status = ?, sound_choice = ?, picked_sound_id = NULL, render_job_id = NULL, output_media_id = NULL, yt_render_job_id = NULL, yt_output_media_id = NULL, error = NULL WHERE media_id = ?',
     [nextStatus, choice, mediaId]
   );
   return { status: 200, body: { ok: true, status: nextStatus } };
@@ -1166,7 +1214,7 @@ async function moveDaypart(mediaId, daypart) {
   const cfg = await brandConfig.get();
   // A video kept with its own sound (keepAsMade) gets no Instagram track here
   // either: its posts only move to the other windows.
-  const ownSound = !!copy.own_sound;
+  const ownSound = !!(copy.own_sound || copy.chosen_sound); // its own sound or his: no Instagram track
   const label = dayparts.label(part, cfg.publish_slots, { ownSound });
   if (copy.daypart === part) {
     return { status: 200, body: { ok: true, moved: false, daypart: part, label, ig_audio: copy.ig_audio || null, retimed: [], back_to_review: [], stays } };
@@ -1347,13 +1395,148 @@ async function setPostAs(mediaId, as) {
     if ((await save()) === null) return { status: 503, error: 'Database unavailable' };
     if (as === 'as_is' && p) {
       // its own sound, unless he asks for another one later
-      await db.query("UPDATE media_prep SET sound_choice = NULL WHERE media_id = ? AND sound_choice = 'rotated' AND status IN ('queued','analyzed')", [mediaId]);
+      await db.query(
+        "UPDATE media_prep SET sound_choice = NULL, picked_sound_id = NULL WHERE media_id = ? AND status IN ('queued','analyzed')" +
+        " AND (sound_choice = 'rotated' OR picked_sound_id IS NOT NULL)",
+        [mediaId]
+      );
     }
     done = as === 'as_is' ? 'It will be posted on its own, as it is - whole, with its own sound.' : 'It goes into a montage with other clips.';
     if (p && p.status === 'skipped') done += ' (It is marked "Don\'t post" - press Prepare again if you want it posted.)';
   }
   note('video #' + mediaId + ': the owner chose ' + (as === 'as_is' ? '"keep as it is"' : '"into a montage"'));
   return { status: 200, body: { ok: true, post_as: as, done } };
+}
+
+// His caption + platforms from the Stage form, as stored on media_prep.
+function parseOwnerPost(v) {
+  if (!v) return null;
+  try {
+    const o = typeof v === 'string' ? JSON.parse(v) : v;
+    if (!o || typeof o.caption !== 'string' || !o.caption.trim()) return null;
+    return { caption: o.caption, platforms: Array.isArray(o.platforms) ? o.platforms.filter((p) => CAPTION_LIMIT[p]) : [] };
+  } catch {
+    return null;
+  }
+}
+function firstLine(text) {
+  const t = String(text || '').split('\n').map((l) => l.replace(/#\S+/g, '').trim()).find(Boolean) || '';
+  return t.slice(0, 95) || undefined;
+}
+
+// The owner makes a video himself with what he uploaded (14 Dec 2026: "I NEED
+// TO ADD A VIDEO AND A SOUND MY SELF FROM WHAT I HAVE UPLOADED TO YOUR SYSTEM"
+// - the Stage form, a review card, the Library). o.soundId: one of his Sound
+// Library sounds, laid under the whole video with the video's own sound muted
+// (null = its own sound). o.caption + o.platforms: his own post (the Stage
+// form), used as written on the platforms he ticked. The video is posted on
+// its own (post_as 'as_is'), branded like every video (Sam's logo, hook, end
+// line), and comes back to his review queue - nothing posts without his OK.
+// A finished video is made again from its Library original; a montage gets
+// his sound as its music (montage.newSounds).
+async function makeWith(mediaId, o) {
+  const opts = o || {};
+  const rawSound = opts.soundId;
+  const soundId = rawSound === null || rawSound === undefined || rawSound === '' ? null : Number(rawSound);
+  if (soundId !== null && !(Number.isInteger(soundId) && soundId > 0)) return { status: 400, error: 'Invalid sound' };
+  let post = null;
+  if (opts.caption !== undefined && opts.caption !== null) {
+    const caption = String(opts.caption).trim();
+    const platforms = Array.isArray(opts.platforms) ? [...new Set(opts.platforms.map(String))] : [];
+    if (!caption) return { status: 400, error: 'Write the caption first' };
+    if (!platforms.length || platforms.some((p) => !CAPTION_LIMIT[p])) return { status: 400, error: 'Pick at least one platform' };
+    const tooLong = platforms.find((p) => caption.length > CAPTION_LIMIT[p]);
+    if (tooLong) return { status: 400, error: 'The caption is ' + caption.length + ' characters - too long for ' + tooLong + ' (max ' + CAPTION_LIMIT[tooLong] + ')' };
+    post = { caption, platforms };
+  }
+  let sound = null;
+  if (soundId !== null) {
+    const s = await db.query("SELECT id, title FROM media WHERE id = ? AND kind = 'sound' AND url_path IS NOT NULL", [soundId]);
+    if (s === null) return { status: 503, error: 'Database unavailable' };
+    if (!s.length) return { status: 404, error: 'That sound is not in your Sound Library' };
+    sound = { id: Number(s[0].id), title: s[0].title || 'sound #' + s[0].id };
+  }
+  const load = async (mid) => {
+    const r = await db.query('SELECT id, kind, note, post_as FROM media WHERE id = ?', [mid]);
+    return r === null ? null : r[0] || false;
+  };
+  let row = await load(mediaId);
+  if (row === null) return { status: 503, error: 'Database unavailable' };
+  if (!row) return { status: 404, error: 'No such video' };
+  let id = Number(mediaId);
+  let from = null;
+  if (row.kind === 'rendered') {
+    // a finished edit: made again from its Library original
+    const src = await db.query('SELECT media_id FROM media_prep WHERE output_media_id = ? OR yt_output_media_id = ? LIMIT 1', [id, id]);
+    if (src === null) return { status: 503, error: 'Database unavailable' };
+    if (!src.length) return { status: 409, error: 'This finished video was not made from a Library video - pick the original upload instead' };
+    from = id;
+    id = Number(src[0].media_id);
+    row = await load(id);
+    if (row === null) return { status: 503, error: 'Database unavailable' };
+    if (!row) return { status: 409, error: 'The original of this video was removed from the Library' };
+  }
+  if (row.kind === 'montage') {
+    if (post) return { status: 400, error: 'A montage is staged with its own captions - pick one of your sounds on its card in the review queue instead' };
+    if (!sound) return { status: 400, error: 'Pick one of your sounds for this montage' };
+    const r = await montage.newSounds(id, { soundId: sound.id });
+    if (r.error) return r;
+    note('montage #' + id + ': the owner chose its music - "' + sound.title + '"');
+    return { status: 200, body: Object.assign({}, r.body, { media_id: id, done: 'A new cut of this montage is being made to your sound "' + sound.title + '" - it comes back to your review queue when ready.' }) };
+  }
+  if (row.kind !== 'video') return { status: 400, error: 'Only videos can be made with a sound' };
+
+  const rows = await db.query('SELECT * FROM media_prep WHERE media_id = ?', [id]);
+  if (rows === null) return { status: 503, error: 'Database unavailable' };
+  let p = rows[0] || null;
+  if (p && ['writing', 'rendering', 'analyzing'].includes(p.status)) {
+    return { status: 409, error: 'This video is being worked on right now - try again in a few minutes' };
+  }
+  const seconds = p ? analysedSeconds(p.analysis) : null;
+  if (seconds !== null && seconds < MIN_SECONDS) {
+    return { status: 409, error: 'This video is shorter than ' + MIN_SECONDS + ' seconds - Instagram and TikTok refuse it on its own' };
+  }
+  // Posted on its own: out of the montage pool (a waiting montage with it is
+  // taken apart - refused if that montage is already approved or out).
+  if (row.post_as !== 'as_is') {
+    const r = await setPostAs(id, 'as_is');
+    if (r.error) return r;
+    const again = await db.query('SELECT * FROM media_prep WHERE media_id = ?', [id]);
+    if (again === null) return { status: 503, error: 'Database unavailable' };
+    p = again[0] || null;
+  }
+  let kept = 0;
+  if (!p) {
+    const ins = await db.query(
+      "INSERT INTO media_prep (media_id, status, sound_choice, picked_sound_id, owner_post) VALUES (?, 'queued', NULL, ?, ?)",
+      [id, sound ? sound.id : null, post ? JSON.stringify(post) : null]
+    );
+    if (ins === null) return { status: 503, error: 'Database unavailable' };
+  } else {
+    const out = await db.query('SELECT COUNT(*) AS n FROM publish_queue WHERE prep_media_id = ? AND status IN ' + OUT_STATES, [id]);
+    kept = out ? Number(out[0].n) || 0 : 0;
+    await db.query(
+      "UPDATE publish_queue SET status = 'dropped', error = 'replaced by a newer version' WHERE prep_media_id = ? AND status = 'pending_review'",
+      [id]
+    );
+    const hasFrames = fs.existsSync(path.join(PREP_DIR, String(id)));
+    const upd = await db.query(
+      'UPDATE media_prep SET status = ?, sound_choice = NULL, picked_sound_id = ?, owner_post = COALESCE(?, owner_post), montage_id = NULL,' +
+      ' render_job_id = NULL, output_media_id = NULL, yt_render_job_id = NULL, yt_output_media_id = NULL, error = NULL WHERE media_id = ?',
+      [p.analysis && hasFrames ? 'analyzed' : 'queued', sound ? sound.id : null, post ? JSON.stringify(post) : null, id]
+    );
+    if (upd === null) return { status: 503, error: 'Database unavailable' };
+  }
+  const NAME = { instagram: 'Instagram', facebook_page: 'Facebook', tiktok: 'TikTok', youtube: 'YouTube' };
+  let done = (from ? 'Made from its original upload, video #' + id + ' - it ' : 'Video #' + id + ' ') + 'is being made ' +
+    (sound ? 'with your sound "' + sound.title + '" (its own sound muted)' : 'with its own sound') +
+    " - the whole video, with Sam's logo, a hook and an end line" +
+    (post ? ', and your caption on ' + post.platforms.map((x) => NAME[x] || x).join(', ') : '') +
+    '. It appears in the review queue when ready (a few minutes - the video worker on your PC must be running). Nothing posts until you approve it.';
+  if (kept) done += ' Platforms where it is already approved or out keep that version.';
+  if (!(await isOn())) done += ' The system is OFF - switch it ON for this to be made.';
+  note('video #' + id + ': the owner makes it ' + (sound ? 'with his sound "' + sound.title + '"' : 'with its own sound') + (post ? ' and his caption' : ''));
+  return { status: 200, body: { ok: true, media_id: id, done } };
 }
 
 async function skip(mediaId) {
@@ -1681,11 +1864,12 @@ function postMode(r, clip, cfg) {
 
 module.exports = {
   isOn, setOn, workerSeen, nextFreeSlot, parseSlots, connectedPlatforms, libraryWaiting,
-  saveAnalysis, onJobStatus, prepareAgain, usePair, moveDaypart, skip, setPostAs, forgetFrames,
+  saveAnalysis, onJobStatus, prepareAgain, usePair, moveDaypart, skip, setPostAs, makeWith, forgetFrames,
   start, status, health, listPreps, handStaged, PREP_DIR,
   tick, // exported for the test harness
   fitToSchedule, // test harness
   _preparingCount: preparingCount, // test harness
   _cleanPlan: cleanPlan, // test harness
-  _writeNext: writeNext // test harness
+  _writeNext: writeNext, // test harness
+  _stage: stage
 };

@@ -666,3 +666,40 @@ export function CyclesSection({ mode }) {
     </div>
   );
 }
+
+// One of the owner's uploaded sounds for a video (owner, 14 Dec 2026: "I NEED
+// TO ADD A VIDEO AND A SOUND MY SELF FROM WHAT I HAVE UPLOADED TO YOUR
+// SYSTEM"): pick it, listen to it, use it - the video's own sound is muted
+// under it ("IT SHOULD MUTE THE ORIGINAL SOUND OF THE VIDEO").
+export function soundLength(s) {
+  try {
+    const f = typeof s.ai_facts === 'string' ? JSON.parse(s.ai_facts) : s.ai_facts;
+    const t = Math.round(Number(f && f.duration));
+    return t > 0 ? Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0') : '';
+  } catch {
+    return '';
+  }
+}
+
+export function SoundPick({ sounds, onUse, busy, label, confirmLabel, placeholder }) {
+  const [id, setId] = useState('');
+  const list = (sounds || []).filter((x) => x.kind === 'sound' && x.url_path);
+  if (!list.length) return null;
+  const s = list.find((x) => String(x.id) === id) || null;
+  return (
+    <div className="cp-content-actions" style={{ flexWrap: 'wrap', alignItems: 'center', marginTop: 4 }}>
+      <select value={id} disabled={!!busy} onChange={(e) => setId(e.target.value)} style={{ maxWidth: 280 }}>
+        <option value="">{placeholder || '🎵 Pick one of your sounds…'}</option>
+        {list.map((x) => {
+          const len = soundLength(x);
+          return <option key={x.id} value={x.id}>#{x.id} {String(x.title || 'sound').slice(0, 60)}{len ? ' (' + len + ')' : ''}</option>;
+        })}
+      </select>
+      {s && <audio controls preload="none" src={API_BASE + s.url_path} style={{ height: 30, maxWidth: 240 }} />}
+      {s && (
+        <ConfirmButton className="cp-btn small ghost" disabled={!!busy} label={label || 'Use this sound'}
+          confirmLabel={confirmLabel || 'Make it with this sound?'} onConfirm={() => { onUse(Number(s.id)); setId(''); }} />
+      )}
+    </div>
+  );
+}

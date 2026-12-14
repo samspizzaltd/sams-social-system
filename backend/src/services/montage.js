@@ -653,6 +653,23 @@ async function upbeatTrack(minSeconds, avoidId) {
   return null;
 }
 
+// The owner's own sound as a montage's music (autopilot.makeWith): any sound
+// in his Library. A shorter one repeats (MagicCut loops it), so the cut keeps
+// its length; its beat is used when it is known.
+async function pickedTrack(soundId, length) {
+  const keep = (t) => Object.assign({}, t, { seconds: Math.max(Number(t.seconds) || 0, (Number(length) || 0) + 0.2) });
+  const hit = (await musicOptions(0, true)).find((x) => x.id === Number(soundId));
+  if (hit) return keep(hit);
+  const r = await db.query("SELECT id, title, ai_facts FROM media WHERE id = ? AND kind = 'sound' AND url_path IS NOT NULL", [soundId]);
+  if (!r || !r.length) return null;
+  const f = parseJson(r[0].ai_facts, {}) || {};
+  return keep({
+    id: Number(r[0].id), title: cut(r[0].title, 100) || 'sound #' + r[0].id, seconds: Number(f.duration) || 0,
+    bpm: Number(f.beat_bpm) > 0 ? Math.round(Number(f.beat_bpm)) : null, beat_strength: Number(f.beat_strength) || 0,
+    energy: f.energy || null, sound_type: f.sound_type || null, uses: 0, posts: 0, avg_views: null
+  });
+}
+
 // New sounds for a finished montage that still waits for review: another
 // Sound Library track for the video (not the one it had, not one the latest
 // videos used, long enough for the cut) and the Instagram track of its part of
@@ -662,6 +679,7 @@ async function upbeatTrack(minSeconds, avoidId) {
 // Instagram track and the part of the day stay.
 async function resound(row, cfg, opts) {
   const only = !!(opts && opts.upbeat);
+  const pickedId = opts && opts.soundId ? Number(opts.soundId) : null; // his own sound (autopilot.makeWith)
   const copy = parseJson(row.copy_json, {}) || {};
   const m = copy.montage;
   if (!m || !Array.isArray(m.clips) || m.clips.length < 3) return false;
@@ -678,22 +696,30 @@ async function resound(row, cfg, opts) {
   // the cut was made for upbeat music: the liveliest track among the least used
   // ones that are not recent (musicOptions) and long enough
   const energy = { upbeat: 2, medium: 1 };
-  const track = only
+  const picked = pickedId ? await pickedTrack(pickedId, length) : null;
+  if (pickedId && !picked) return false;
+  const track = picked || (only
     ? await upbeatTrack(length ? length + 0.2 : 0, oldMusic)
     : (await musicOptions(length ? length + 0.2 : 0))
       .sort((a, b) => (energy[b.energy] || 0) - (energy[a.energy] || 0) || b.beat_strength - a.beat_strength || a.uses - b.uses)
-      .find((x) => x.id !== oldMusic) || null;
+      .find((x) => x.id !== oldMusic) || null);
   if (!track) return false;
   const moments = m.clips.map((c) => ({ clip_id: String(c.id), start: Number(c.from), end: Number(c.to) }));
   const plan = cleanPlan(clips, moments, track);
   if (!plan) return false;
   const daypart = dayparts.valid(copy.daypart) || await dayparts.next();
-  const ig = only ? copy.ig_audio || null : (await dayparts.igTracks(daypart))[0] || null;
+  const ig = picked ? null : only ? copy.ig_audio || null : (await dayparts.igTracks(daypart))[0] || null; // his music: no Instagram track
 
   copy.daypart = daypart;
   if (ig) copy.ig_audio = { audio_id: ig.audio_id, title: ig.title, artist: ig.artist, audio_type: ig.audio_type };
   else delete copy.ig_audio;
-  copy.sound_reason = [dayparts.label(daypart, cfg.publish_slots), 'New ' + (only ? 'upbeat ' : '') + 'music for this cut: "' + track.title + '".'].join(' ');
+  if (picked) {
+    copy.chosen_sound = { id: track.id, title: track.title };
+    copy.sound_reason = dayparts.label(daypart, cfg.publish_slots, { ownSound: true }) + ' Your music: "' + track.title + '" - you chose it (no Instagram track is added).';
+  } else {
+    delete copy.chosen_sound;
+    copy.sound_reason = [dayparts.label(daypart, cfg.publish_slots), 'New ' + (only ? 'upbeat ' : '') + 'music for this cut: "' + track.title + '".'].join(' ');
+  }
   const titleOf = new Map(m.clips.map((c) => [Number(c.id), c.title || '']));
   copy.montage = Object.assign({}, m, {
     clips: plan.segments.map((s) => ({ id: s.media_id, title: titleOf.get(s.media_id) || '', from: s.from, to: s.to })),
@@ -789,7 +815,10 @@ async function newSounds(montageId, opts) {
   );
   if (!busy || Number(busy[0].n) > 0) return { status: 409, error: 'A post of this montage is being published right now - try again in a few minutes' };
   const ok = await resound(rows[0], await brandConfig.get(), opts);
-  if (!ok) return { status: 409, error: opts && opts.upbeat ? 'No upbeat track fits this montage right now' : 'No other music fits this montage right now' };
+  if (!ok) {
+    return { status: 409, error: opts && opts.soundId ? 'That sound could not be used for this montage'
+      : opts && opts.upbeat ? 'No upbeat track fits this montage right now' : 'No other music fits this montage right now' };
+  }
   await db.query(
     "UPDATE publish_queue SET status = 'dropped', error = 'new sounds for this montage - a new cut is on its way'" +
     " WHERE prep_media_id = ? AND status = 'approved_publishing' AND creation_id IS NULL",

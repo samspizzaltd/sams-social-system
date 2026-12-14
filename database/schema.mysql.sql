@@ -429,3 +429,10 @@ CREATE TABLE IF NOT EXISTS seo_post_extras (
 -- 'montage' = into a montage whatever its length; NULL = the 15 Nov rule
 -- (his own uploads of 30 s or less go into montages). montage.isClip().
 ALTER TABLE media ADD COLUMN post_as VARCHAR(10) NULL;
+
+-- 2026-12-14: the owner makes a video himself with what he uploaded ("I NEED
+-- TO ADD A VIDEO AND A SOUND MY SELF FROM WHAT I HAVE UPLOADED TO YOUR
+-- SYSTEM"). picked_sound_id = his Sound Library sound under the whole video,
+-- its own sound muted. owner_post = his caption + platforms (the Stage form).
+ALTER TABLE media_prep ADD COLUMN picked_sound_id INT NULL;
+ALTER TABLE media_prep ADD COLUMN owner_post TEXT NULL;

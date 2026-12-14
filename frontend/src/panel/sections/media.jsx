@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import api from '../api';
-import { ErrorBox, Loading, ConfirmButton } from './core';
+import { ErrorBox, Loading, ConfirmButton, SoundPick } from './core';
 
 const fmtDate = (d) => {
   if (!d) return '—';
@@ -214,6 +214,19 @@ export function MediaLibrary() {
       })
       .catch(() => {});
   }, []);
+
+  // One of his own sounds for a video (14 Dec 2026): made with it, the
+  // video's own sound muted, posted on its own and back for his review.
+  const makeWith = async (id, soundId) => {
+    setError(null); setNotice(null);
+    try {
+      const r = await api.post(`/api/prep/${id}/make`, { sound_id: soundId });
+      setNotice((r.data && r.data.done) || 'Video #' + id + ' is being made with your sound.');
+      load();
+    } catch (err) {
+      setError(err.response?.data?.error || err.message);
+    }
+  };
 
   // The owner's button per video (13 Dec 2026): as it is, or into a montage.
   const postAs = async (id, as) => {
@@ -460,12 +473,23 @@ export function MediaLibrary() {
                               ? <span className="cp-btn small" style={{ cursor: 'default' }} title={title}>✓ {label}</span>
                               : <ConfirmButton className="cp-btn small ghost" disabled={!!busyNow} label={label} confirmLabel={ask(as)}
                                 onConfirm={() => postAs(m.id, as)} />);
+                            let pc = {};
+                            try { pc = JSON.parse((p && p.copy_json) || '{}') || {}; } catch { pc = {}; }
                             return (
-                              <div className="cp-content-actions" style={{ marginTop: 4, flexWrap: 'wrap' }}>
-                                {btn('as_is', 'As it is', 'Posted on its own: whole, its own sound - with Sam\'s logo, hook and end line')}
-                                {btn('montage', 'In a montage', 'Cut together with other clips, with music - with Sam\'s logo, hook and end line')}
-                                {!chosen && <span className="cp-muted" style={{ fontSize: 12 }}>{now ? '(its length decided)' : p && p.status === 'staged' ? '(made the old way - cut or another sound)' : '(30 s or less → montage)'}</span>}
-                              </div>
+                              <>
+                                <div className="cp-content-actions" style={{ marginTop: 4, flexWrap: 'wrap' }}>
+                                  {btn('as_is', 'As it is', 'Posted on its own: whole, its own sound - with Sam\'s logo, hook and end line')}
+                                  {btn('montage', 'In a montage', 'Cut together with other clips, with music - with Sam\'s logo, hook and end line')}
+                                  {!chosen && <span className="cp-muted" style={{ fontSize: 12 }}>{now ? '(its length decided)' : p && p.status === 'staged' ? '(made the old way - cut or another sound)' : '(30 s or less → montage)'}</span>}
+                                </div>
+                                {pc.chosen_sound && p && p.status === 'staged' && (
+                                  <div className="cp-muted" style={{ fontSize: 12, marginTop: 2 }}>🎵 With your sound "{pc.chosen_sound.title}" - its own sound muted</div>
+                                )}
+                                {!busyNow && (
+                                  <SoundPick sounds={media.filter((x) => x.kind === 'sound')} placeholder="🎵 Make it with one of your sounds…"
+                                    label="Make it with this sound" confirmLabel="Its own sound muted - make it?" onUse={(sid) => makeWith(m.id, sid)} />
+                                )}
+                              </>
                             );
                           })()}
                           <div className="cp-content-actions" style={{ marginTop: 4 }}>
